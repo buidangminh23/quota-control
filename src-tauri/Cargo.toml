@@ -84,7 +84,6 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk = "0.18"
-ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 async-trait.workspace = true

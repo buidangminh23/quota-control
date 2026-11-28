@@ -2413,19 +2413,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ksni"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "814b44c24cd2cb236c3b8a41c7f08237b452a8e76ecaa81f1cec40b5b678215b"
-dependencies = [
- "futures-util",
- "pastey",
- "serde",
- "tokio",
- "zbus",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3119,12 +3106,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pastey"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
-
-[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3466,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "quota-control"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3474,7 +3455,6 @@ dependencies = [
  "futures",
  "gdk",
  "iana-time-zone",
- "ksni",
  "libc",
  "parking_lot 0.13.0",
  "quick-xml 0.42.0",
@@ -5074,7 +5054,6 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -5438,7 +5417,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uc-accounts"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "chrono",
  "libc",
@@ -5454,7 +5433,7 @@ dependencies = [
 
 [[package]]
 name = "uc-api"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5474,7 +5453,7 @@ dependencies = [
 
 [[package]]
 name = "uc-core"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5492,7 +5471,7 @@ dependencies = [
 
 [[package]]
 name = "uc-engine"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5510,7 +5489,7 @@ dependencies = [
 
 [[package]]
 name = "uc-logscan"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5529,7 +5508,7 @@ dependencies = [
 
 [[package]]
 name = "uc-pricing"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "serde",
  "serde_json",
@@ -5537,7 +5516,7 @@ dependencies = [
 
 [[package]]
 name = "uc-providers"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5556,7 +5535,7 @@ dependencies = [
 
 [[package]]
 name = "uc-services"
-version = "0.3.58"
+version = "0.3.59"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -6749,7 +6728,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_repr",
- "tokio",
  "tracing",
  "uds_windows",
  "uuid",

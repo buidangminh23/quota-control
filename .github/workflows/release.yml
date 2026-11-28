@@ -98,6 +98,9 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set; building unsigned installers that cannot be released."
             pnpm tauri build --ci --bundles "${{ matrix.bundles }}"
           fi
+      - name: Test the packaged Linux upgrade notification
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' python3 scripts/linux-upgrade-smoke.py target/release/bundle/deb/*.deb
       - name: Name the macOS updater archive after its version
         if: runner.os == 'macOS' && hashFiles('target/release/bundle/macos/*.app.tar.gz') != ''
         run: node scripts/release.mjs stage-macos
