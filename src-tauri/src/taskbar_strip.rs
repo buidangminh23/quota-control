@@ -385,7 +385,13 @@ pub fn menu_bar_status_left(ink: &[bool], max_gap: usize) -> Option<usize> {
 /// Columns `from..to` of a captured menu bar that the island's collapsed pill covers: its near-black
 /// run across the middle row.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn menu_bar_pill(luma: &[u8], width: usize, height: usize, from: usize, to: usize) -> Option<(usize, usize)> {
+pub fn menu_bar_pill(
+    luma: &[u8],
+    width: usize,
+    height: usize,
+    from: usize,
+    to: usize,
+) -> Option<(usize, usize)> {
     if height == 0 || luma.len() < width * height {
         return None;
     }
@@ -398,7 +404,12 @@ pub fn menu_bar_pill(luma: &[u8], width: usize, height: usize, from: usize, to: 
 /// it) to `gap` before the status items at `status`. The app menus left of the island change with
 /// every app, so the strip never goes there.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn menu_bar_span(ink: &[bool], status: usize, pill: Option<(usize, usize)>, gap: usize) -> Option<(usize, usize)> {
+pub fn menu_bar_span(
+    ink: &[bool],
+    status: usize,
+    pill: Option<(usize, usize)>,
+    gap: usize,
+) -> Option<(usize, usize)> {
     let after_ink = |from: usize, to: usize| {
         (from..to)
             .rev()
@@ -822,10 +833,10 @@ mod platform {
     use tauri::{AppHandle, Emitter, PhysicalPosition, PhysicalRect, PhysicalSize, Runtime};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BitBlt, SRCCOPY, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
         CLR_INVALID, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
         GetDC, GetMonitorInfoW, GetPixel, MONITOR_DEFAULTTONEAREST, MONITORINFO, MapWindowPoints,
-        MonitorFromWindow, ReleaseDC, SelectObject,
+        MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -838,15 +849,14 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW,
         FindWindowW, GW_CHILD, GetMessageW, GetParent, GetWindow, GetWindowRect, HWND_TOP,
-        HWND_TOPMOST,
-        IDC_ARROW, IsChild, IsWindow, IsWindowVisible, LoadCursorW, MA_NOACTIVATE, MSG,
-        PostMessageW, RegisterClassExW, RegisterWindowMessageW, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW, SetTimer,
-        SetWindowPos, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DISPLAYCHANGE,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_RBUTTONUP,
-        WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-        WS_VISIBLE, WindowFromPoint,
+        HWND_TOPMOST, IDC_ARROW, IsChild, IsWindow, IsWindowVisible, LoadCursorW, MA_NOACTIVATE,
+        MSG, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SWP_ASYNCWINDOWPOS,
+        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
+        SetTimer, SetWindowPos, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP,
+        WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY,
+        WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP, WS_VISIBLE, WindowFromPoint,
     };
 
     use windows::Win32::System::Com::{
@@ -1177,7 +1187,9 @@ mod platform {
                     );
                     luma = Some(
                         pixels
-                            .chunks_exact(4)
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
                             .map(|pixel| {
                                 ((u32::from(pixel[2]) * 299
                                     + u32::from(pixel[1]) * 587
@@ -2052,10 +2064,7 @@ mod platform {
                 changed
             });
             if changed.unwrap_or(false)
-                && self
-                    .app
-                    .emit_to("popup", TASKBAR_INFO_EVENT, info)
-                    .is_err()
+                && self.app.emit_to("popup", TASKBAR_INFO_EVENT, info).is_err()
             {
                 tracing::warn!("could not publish taskbar info");
             }
@@ -4049,7 +4058,7 @@ mod tests {
         }
         assert_eq!(menu_bar_status_left(&ink, 40), Some(150));
         assert_eq!(menu_bar_status_left(&ink, 200), Some(20));
-        assert_eq!(menu_bar_status_left(&vec![false; 50], 40), None);
+        assert_eq!(menu_bar_status_left(&[false; 50], 40), None);
     }
 
     #[test]
@@ -4067,7 +4076,12 @@ mod tests {
         let ink = menu_bar_ink(&luma, width, height);
         assert_eq!(ink, vec![false, false, false, true, false, false]);
         assert!(menu_bar_dark(&luma, width, height, &ink));
-        assert!(!menu_bar_dark(&vec![230; width * height], width, height, &vec![false; width]));
+        assert!(!menu_bar_dark(
+            &vec![230; width * height],
+            width,
+            height,
+            &vec![false; width]
+        ));
         assert_eq!(menu_bar_ink(&luma[..10], width, height), vec![false; width]);
     }
 
@@ -4077,7 +4091,10 @@ mod tests {
         for x in (10..60).chain(300..310).chain(330..340) {
             ink[x] = true;
         }
-        assert_eq!(menu_bar_span(&ink, 300, Some((150, 200)), 10), Some((210, 290)));
+        assert_eq!(
+            menu_bar_span(&ink, 300, Some((150, 200)), 10),
+            Some((210, 290))
+        );
         assert_eq!(menu_bar_span(&ink, 300, None, 10), Some((70, 290)));
         assert_eq!(menu_bar_span(&ink, 300, Some((150, 285)), 10), None);
         let mut row = vec![200u8; 400 * 4];
@@ -4090,7 +4107,12 @@ mod tests {
     #[test]
     fn menu_bar_info_reaches_the_popup_and_taskbar_info_omits_it() {
         let mut info = TaskbarInfo::UNSUPPORTED;
-        assert!(serde_json::to_value(&info).unwrap().get("menuBar").is_none());
+        assert!(
+            serde_json::to_value(&info)
+                .unwrap()
+                .get("menuBar")
+                .is_none()
+        );
         info.menu_bar = Some(365);
         assert_eq!(serde_json::to_value(&info).unwrap()["menuBar"], 365);
     }
