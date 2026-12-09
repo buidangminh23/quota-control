@@ -188,12 +188,14 @@ export function cardIdentity(provider: Provider, runtime: ProviderRuntimeState |
   const authenticationFailed = ["not_logged_in", "auth_expired", "auth_invalid"].includes(snapshot?.errorCategory ?? "")
     || /^(?:Session expired\.|Login (?:expired|rejected)\b|Local credentials are invalid\.|The login does not have permission\b)/i.test(runtime?.error ?? "");
   const claude = layoutFamily(provider.id) === "claude";
+  const term = snapshot?.planTerm;
+  const estimatedClaude = claude && term?.basis === "monthlyFrom" && Boolean(term.checkedAt);
   const unconfirmedClaude = claude && (
-    snapshot?.planTerm?.basis !== "stated"
-    || !snapshot.planCheckedAt
+    !(term?.basis === "stated" || estimatedClaude)
+    || !snapshot?.planCheckedAt
     || !/^(?:pro|max|team)(?:\s+\d+x)?$/i.test(snapshot.plan?.trim() ?? "")
   );
-  const planTerm = unconfirmed || authenticationFailed || unconfirmedClaude || snapshot?.planTerm?.basis !== "stated" || /^free$/i.test(snapshot?.plan?.trim() ?? "") ? null : snapshot?.planTerm;
+  const planTerm = unconfirmed || authenticationFailed || unconfirmedClaude || !(term?.basis === "stated" || estimatedClaude) || /^free$/i.test(snapshot?.plan?.trim() ?? "") ? null : term;
   return {
     name: email ? brandName(providerBrand(provider)) : providerTitle(provider, language),
     account: email ?? snapshot?.account ?? null,

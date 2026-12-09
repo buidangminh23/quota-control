@@ -504,7 +504,7 @@ describe("popup", () => {
     }
   });
 
-  it("hides a historical Claude monthly estimate even when a quota failure retains a fresh profile", async () => {
+  it("shows a marked Claude monthly estimate while a quota failure retains a fresh profile", async () => {
     const api = await renderApp({ engine: (state) => {
       const snapshot = state.providers["claude@7c1e"]!.snapshot!;
       snapshot.plan = "Max 20x";
@@ -515,14 +515,14 @@ describe("popup", () => {
     } });
     const work = screen.getByRole("region", { name: "Claude · Công ty" });
     expect(within(work).getByText("Max 20x")).toBeInTheDocument();
-    expect(work.querySelector("header")).not.toHaveClass("has-term");
-    expect(within(work).queryByRole("group", { name: /^còn / })).not.toBeInTheDocument();
+    expect(work.querySelector("header")).toHaveClass("has-term");
+    expect(within(work).getByRole("group", { name: /^còn ~/ })).toBeInTheDocument();
     act(() => api.editEngineState((state) => {
       const runtime = state.providers["claude@7c1e"]!;
       delete runtime.error;
       delete runtime.snapshot!.errorCategory;
     }));
-    expect(work.querySelector("header")).not.toHaveClass("has-term");
+    expect(work.querySelector("header")).toHaveClass("has-term");
   });
 
   it("removes a card found on this computer without touching its login, and shows it again", async () => {

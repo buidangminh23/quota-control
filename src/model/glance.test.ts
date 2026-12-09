@@ -694,7 +694,7 @@ describe("the account header", () => {
     }
   });
 
-  it("rejects historical Claude monthly estimates on every native surface", () => {
+  it("marks a fresh Claude monthly estimate as estimated on every native surface", () => {
     const now = new Date("2026-10-10T01:00:00Z");
     const previous = snapshots["claude@7c1e"]!;
     const term = { basis: "monthlyFrom", startedAt: "2026-07-31T03:40:09Z", checkedAt: now.toISOString() } as const;
@@ -703,7 +703,7 @@ describe("the account header", () => {
     for (const errors of failures) {
       const document = glance({ now, wings: [descriptors.get("claude@7c1e.session")!, null], data: { ...snapshots, "claude@7c1e": confirmed }, errors });
       for (const list of [document.providers, document.widget.providers, document.island.wings]) {
-        expect(list.find((entry) => entry.id === "claude@7c1e")?.term).toBeUndefined();
+        expect(list.find((entry) => entry.id === "claude@7c1e")?.term).toMatchObject({ endsAt: "2026-10-31T03:40:09.000Z", estimated: true });
       }
     }
   });

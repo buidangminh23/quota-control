@@ -732,10 +732,25 @@ pub(crate) struct ProfileSubscription {
     pub(crate) plan: Option<String>,
     pub(crate) organization_uuid: Option<String>,
     inactive: bool,
+    started_at: Option<DateTime<Utc>>,
     pub(crate) checked_at: DateTime<Utc>,
 }
 
 impl ProfileSubscription {
+    pub(crate) fn estimated_term(&self, now: DateTime<Utc>) -> Option<PlanTerm> {
+        if self.inactive
+            || self.checked_at > now
+            || now - self.checked_at >= PROFILE_RECHECK
+            || !self.plan.as_deref().is_some_and(recognized_paid_plan)
+        {
+            return None;
+        }
+        Some(PlanTerm::MonthlyFrom {
+            started_at: self.started_at.filter(|started| *started <= self.checked_at)?,
+            checked_at: Some(self.checked_at),
+        })
+    }
+
     pub(crate) fn confirmed_term(
         &self,
         periods: Option<&BillingPeriods>,
@@ -788,6 +803,9 @@ fn subscription(profile: &Value, now: DateTime<Utc>) -> Result<ProfileSubscripti
         plan,
         organization_uuid,
         inactive,
+        started_at: organization
+            .get("subscription_created_at")
+            .and_then(timestamp),
         checked_at: now,
     })
 }
@@ -973,6 +991,53 @@ mod tests {
             None
         );
         assert!(subscription(&json!({}), now()).is_err());
+    }
+
+    #[test]
+    fn a_fresh_paid_profile_estimates_a_monthly_period_only_while_no_billing_date_is_confirmed() {
+        let directory = tempfile::tempdir().unwrap();
+        let periods = BillingPeriods::new(directory.path());
+        let org = "00000000-0000-4000-8000-000000000001";
+        let paid = |extra: Value| {
+            let mut organization = json!({"uuid":org, "organization_type":"claude_max", "subscription_created_at":"2026-07-31T03:40:09Z"});
+            organization
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            subscription(&json!({"organization":organization}), now()).unwrap()
+        };
+        let current = paid(json!({}));
+        let estimate = Some(PlanTerm::MonthlyFrom {
+            started_at: Utc.with_ymd_and_hms(2026, 7, 31, 3, 40, 9).unwrap(),
+            checked_at: Some(now()),
+        });
+        assert_eq!(current.estimated_term(now()), estimate);
+        assert_eq!(current.estimated_term(now() + PROFILE_RECHECK), None);
+        assert_eq!(
+            current.estimated_term(now() - chrono::Duration::seconds(1)),
+            None
+        );
+        for unverifiable in [
+            json!({"subscription_status":"canceled"}),
+            json!({"organization_type":"claude_free"}),
+            json!({"organization_type":"claude_unknown"}),
+            json!({"subscription_created_at":null}),
+            json!({"subscription_created_at":"July"}),
+            json!({"subscription_created_at":"2026-11-01T00:00:00Z"}),
+        ] {
+            assert_eq!(paid(unverifiable).estimated_term(now()), None);
+        }
+        let end = now() + chrono::Duration::days(20);
+        periods
+            .save_from("claude", org, "Max", Some(end), now(), "browser")
+            .unwrap();
+        assert_eq!(
+            current.confirmed_term(Some(&periods), now()),
+            Some(PlanTerm::Stated {
+                ends_at: end,
+                checked_at: Some(now())
+            })
+        );
     }
 
     #[test]

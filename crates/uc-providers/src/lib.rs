@@ -133,9 +133,14 @@ impl LocalProvider {
         profile: Option<&plan_term::ProfileSubscription>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Option<uc_core::PlanTerm> {
-        let periods = self.billing_periods.clone()?;
         let profile = profile?.clone();
-        uc_core::load_blocking(move || profile.confirmed_term(Some(&periods), now)).await
+        let estimate = profile.estimated_term(now);
+        let Some(periods) = self.billing_periods.clone() else {
+            return estimate;
+        };
+        uc_core::load_blocking(move || profile.confirmed_term(Some(&periods), now))
+            .await
+            .or(estimate)
     }
 
     async fn codex_billing_term(

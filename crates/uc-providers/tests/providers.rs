@@ -851,14 +851,24 @@ async fn claude_plan_downgrades_and_renews_while_usage_remains_rate_limited() {
         client.clone(),
     );
     let provider = provider.with_clock(Arc::new(move || *read_clock.lock().unwrap()));
-    for (offset, plan) in [(0, "Pro"), (5, "Free"), (10, "Pro")] {
+    for (offset, plan, started) in [
+        (0, "Pro", Some("2026-09-15T00:00:00Z")),
+        (5, "Free", None),
+        (10, "Pro", Some("2026-09-20T00:00:00Z")),
+    ] {
         let checked = now() + chrono::Duration::minutes(offset);
         *clock.lock().unwrap() = checked;
         let snapshot = provider.refresh(RefreshContext::scheduled()).await;
         assert_eq!(snapshot.error_category, Some(ErrorCategory::RateLimited));
         assert_eq!(snapshot.plan.as_deref(), Some(plan));
         assert_eq!(snapshot.plan_checked_at, Some(checked));
-        assert_eq!(snapshot.plan_term, None);
+        assert_eq!(
+            snapshot.plan_term,
+            started.map(|started| uc_core::PlanTerm::MonthlyFrom {
+                started_at: started.parse().unwrap(),
+                checked_at: Some(checked),
+            })
+        );
     }
     assert_eq!(
         client
@@ -879,7 +889,7 @@ async fn claude_plan_downgrades_and_renews_while_usage_remains_rate_limited() {
 }
 
 #[tokio::test]
-async fn claude_resubscription_and_upgrades_do_not_make_historical_start_a_billing_anchor() {
+async fn claude_profiles_without_billing_state_only_a_marked_monthly_estimate() {
     let client = Arc::new(SubscriptionHttp {
         profiles: Mutex::new([
             json!({"organization":{"organization_type":"claude_max", "rate_limit_tier":"default_claude_max_5x", "subscription_created_at":"2026-07-31T00:00:00Z", "subscription_status":"active"}}),
@@ -899,11 +909,11 @@ async fn claude_resubscription_and_upgrades_do_not_make_historical_start_a_billi
         client.clone(),
     );
     let provider = provider.with_clock(Arc::new(move || *read_clock.lock().unwrap()));
-    for (offset, confirmation_offset, plan) in [
-        (0, 0, "Max 5x"),
-        (4, 0, "Max 5x"),
-        (5, 5, "Max 20x"),
-        (10, 10, "Max 20x"),
+    for (offset, confirmation_offset, plan, estimated) in [
+        (0, 0, "Max 5x", true),
+        (4, 0, "Max 5x", true),
+        (5, 5, "Max 20x", true),
+        (10, 10, "Max 20x", false),
     ] {
         *clock.lock().unwrap() = resubscribed_at + chrono::Duration::minutes(offset);
         let checked_at = resubscribed_at + chrono::Duration::minutes(confirmation_offset);
@@ -911,7 +921,13 @@ async fn claude_resubscription_and_upgrades_do_not_make_historical_start_a_billi
         assert_eq!(snapshot.error_category, None);
         assert_eq!(snapshot.plan.as_deref(), Some(plan));
         assert_eq!(snapshot.plan_checked_at, Some(checked_at));
-        assert_eq!(snapshot.plan_term, None);
+        assert_eq!(
+            snapshot.plan_term,
+            estimated.then(|| uc_core::PlanTerm::MonthlyFrom {
+                started_at: Utc.with_ymd_and_hms(2026, 7, 31, 0, 0, 0).unwrap(),
+                checked_at: Some(checked_at),
+            })
+        );
         assert_eq!(progress(&snapshot.lines, "Session").used, 15.0);
     }
     assert_eq!(

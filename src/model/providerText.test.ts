@@ -95,13 +95,18 @@ describe("card identity", () => {
     }
   });
 
-  it("rejects historical Claude start dates even when the paid profile is freshly confirmed", () => {
+  it("shows a monthly estimate for a freshly confirmed paid Claude profile without a billing date", () => {
     const term = { basis: "monthlyFrom", startedAt: "2026-07-31T03:40:09Z", checkedAt: "2026-10-10T01:00:00Z" } as const;
     for (const errorCategory of [undefined, "rate_limited"] as const) {
       const runtime = snapshot({ plan: "Max 20x", planTerm: term, planCheckedAt: term.checkedAt, errorCategory });
-      expect(cardIdentity(account("personal"), runtime, "vi").planTerm).toBeNull();
-      expect(cardIdentity(account("personal"), { ...runtime, error: "Usage updates are rate limited. Try again later." }, "vi").planTerm).toBeNull();
+      expect(cardIdentity(account("personal"), runtime, "vi").planTerm).toEqual(term);
+      expect(cardIdentity(account("personal"), { ...runtime, error: "Usage updates are rate limited. Try again later." }, "vi").planTerm).toEqual(term);
     }
+    const { checkedAt: _checkedAt, ...legacyTerm } = term;
+    expect(cardIdentity(account("personal"), snapshot({ plan: "Max 20x", planTerm: legacyTerm, planCheckedAt: term.checkedAt }), "vi").planTerm).toBeNull();
+    expect(cardIdentity(account("personal"), snapshot({ plan: "Max 20x", planTerm: term }), "vi").planTerm).toBeNull();
+    expect(cardIdentity(account("personal"), snapshot({ plan: "Free", planTerm: term, planCheckedAt: term.checkedAt }), "vi").planTerm).toBeNull();
+    expect(cardIdentity(account("personal"), snapshot({ plan: "Max 20x", planTerm: term, planCheckedAt: term.checkedAt, errorCategory: "auth_expired" }), "vi").planTerm).toBeNull();
   });
 
   it("uses fresh plan metadata even if the quota request failed", () => {
