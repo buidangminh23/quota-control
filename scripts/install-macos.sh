@@ -140,7 +140,10 @@ main() {
   mkdir -p "$work/app"
   tar -xzf "$work/$archive" -C "$work/app"
   [ -d "$work/app/$APP_NAME" ] || die "the archive does not contain $APP_NAME"
-  xattr -dr com.apple.quarantine "$work/app/$APP_NAME" 2>/dev/null || true
+  find "$work/app/$APP_NAME" -exec xattr -d com.apple.quarantine {} \; 2>/dev/null || true
+  local quarantined
+  quarantined="$(find "$work/app/$APP_NAME" -exec xattr -p com.apple.quarantine {} \; 2>/dev/null || true)"
+  [ -z "$quarantined" ] || die "cannot clear the quarantine flag from $APP_NAME"
   codesign --verify --deep --strict "$work/app/$APP_NAME" >/dev/null 2>&1 || die "the app's signature does not verify"
 
   local destination="$target_dir/$APP_NAME"
