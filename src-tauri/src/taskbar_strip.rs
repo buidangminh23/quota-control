@@ -108,6 +108,10 @@ pub struct TaskbarInfo {
     /// The taskbar's own (system) theme, which can differ from the app theme.
     pub theme: TaskbarTheme,
     pub edge: TaskbarEdge,
+    /// Device pixels free for the strip when it floats in a third-party menu bar (WacOS) instead of
+    /// sitting in the taskbar band; the popup leaves out groups that do not fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu_bar: Option<u32>,
 }
 
 impl TaskbarInfo {
@@ -118,6 +122,7 @@ impl TaskbarInfo {
         scale: 1.0,
         theme: TaskbarTheme::Dark,
         edge: TaskbarEdge::Bottom,
+        menu_bar: None,
     };
 }
 
@@ -331,6 +336,108 @@ pub fn tray_moved(tray_left: i32, notify_left: i32, gap: i32) -> bool {
 /// bottom), read from the taskbar frame's top and bottom while the frame stays centered on the
 /// buttons as the island is. A frame that has grown lopsided, as while a dock animation magnifies
 /// the app buttons, says nothing about the island.
+/// Brightness range across a column's middle rows above which the column carries a glyph rather
+/// than the menu bar's own background, which is a smooth wallpaper blur over its 30 pixels.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const MENU_BAR_INK_RANGE: u8 = 56;
+
+/// Which columns of a captured menu bar (`luma`, row-major, `width` × `height`) carry a glyph.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_bar_ink(luma: &[u8], width: usize, height: usize) -> Vec<bool> {
+    if width == 0 || height < 4 || luma.len() < width * height {
+        return vec![false; width];
+    }
+    let (top, bottom) = (height / 5, height - height / 5);
+    (0..width)
+        .map(|x| {
+            let (mut low, mut high) = (u8::MAX, u8::MIN);
+            for y in top..bottom {
+                let value = luma[y * width + x];
+                low = low.min(value);
+                high = high.max(value);
+            }
+            high.saturating_sub(low) >= MENU_BAR_INK_RANGE
+        })
+        .collect()
+}
+
+/// The left edge of the status items at a menu bar's right end: the leftmost inked column reached
+/// from the right before a run of more than `max_gap` empty columns, the space that separates the
+/// status items from the app menus and the island.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_bar_status_left(ink: &[bool], max_gap: usize) -> Option<usize> {
+    let mut leftmost = None;
+    let mut gap = 0;
+    for (x, inked) in ink.iter().enumerate().rev() {
+        if *inked {
+            leftmost = Some(x);
+            gap = 0;
+        } else if leftmost.is_some() {
+            gap += 1;
+            if gap > max_gap {
+                break;
+            }
+        }
+    }
+    leftmost
+}
+
+/// Columns `from..to` of a captured menu bar that the island's collapsed pill covers: its near-black
+/// run across the middle row.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_bar_pill(
+    luma: &[u8],
+    width: usize,
+    height: usize,
+    from: usize,
+    to: usize,
+) -> Option<(usize, usize)> {
+    if height == 0 || luma.len() < width * height {
+        return None;
+    }
+    let row = &luma[(height / 2) * width..(height / 2) * width + width];
+    let black: Vec<usize> = (from..to.min(width)).filter(|x| row[*x] <= 12).collect();
+    (black.len() >= 8).then(|| (black[0], black[black.len() - 1] + 1))
+}
+
+/// The free span of a menu bar for the strip: from past the island's `pill` (and any glyph after
+/// it) to `gap` before the status items at `status`. The app menus left of the island change with
+/// every app, so the strip never goes there.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_bar_span(
+    ink: &[bool],
+    status: usize,
+    pill: Option<(usize, usize)>,
+    gap: usize,
+) -> Option<(usize, usize)> {
+    let after_ink = |from: usize, to: usize| {
+        (from..to)
+            .rev()
+            .find(|x| ink.get(*x).copied().unwrap_or(false))
+            .map_or(from, |x| x + 1 + gap)
+    };
+    let right = status.saturating_sub(gap);
+    let floor = pill.map_or(0, |(_, end)| end + gap).min(right);
+    let left = after_ink(floor, right);
+    (right > left).then_some((left, right))
+}
+
+/// Whether a captured menu bar is dark, judged by its empty columns.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_bar_dark(luma: &[u8], width: usize, height: usize, ink: &[bool]) -> bool {
+    if height < 4 || luma.len() < width * height {
+        return true;
+    }
+    let (mut sum, mut count) = (0u64, 0u64);
+    for y in height / 5..height - height / 5 {
+        for x in (0..width).filter(|x| !ink.get(*x).copied().unwrap_or(true)) {
+            sum += u64::from(luma[y * width + x]);
+            count += 1;
+        }
+    }
+    count == 0 || sum / count < 140
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn island_reach(frame: (i32, i32), tray: (i32, i32)) -> Option<(i32, i32)> {
     let ((frame_top, frame_bottom), (tray_top, tray_bottom)) = (frame, tray);
@@ -726,10 +833,10 @@ mod platform {
     use tauri::{AppHandle, Emitter, PhysicalPosition, PhysicalRect, PhysicalSize, Runtime};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
         CLR_INVALID, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
         GetDC, GetMonitorInfoW, GetPixel, MONITOR_DEFAULTTONEAREST, MONITORINFO, MapWindowPoints,
-        MonitorFromWindow, ReleaseDC, SelectObject,
+        MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -742,14 +849,14 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW,
         FindWindowW, GW_CHILD, GetMessageW, GetParent, GetWindow, GetWindowRect, HWND_TOP,
-        IDC_ARROW, IsChild, IsWindow, IsWindowVisible, LoadCursorW, MA_NOACTIVATE, MSG,
-        PostMessageW, RegisterClassExW, RegisterWindowMessageW, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW, SetTimer,
-        SetWindowPos, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DISPLAYCHANGE,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_RBUTTONUP,
-        WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-        WS_VISIBLE, WindowFromPoint,
+        HWND_TOPMOST, IDC_ARROW, IsChild, IsWindow, IsWindowVisible, LoadCursorW, MA_NOACTIVATE,
+        MSG, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SWP_ASYNCWINDOWPOS,
+        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
+        SetTimer, SetWindowPos, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP,
+        WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY,
+        WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP, WS_VISIBLE, WindowFromPoint,
     };
 
     use windows::Win32::System::Com::{
@@ -990,6 +1097,7 @@ mod platform {
             scale,
             theme: read_theme(),
             edge,
+            menu_bar: None,
         };
         Some(Taskbar {
             hwnd,
@@ -998,6 +1106,182 @@ mod platform {
             width,
             height,
             info,
+        })
+    }
+
+    /// WacOS's menu bar, which replaces the hidden Windows taskbar along the top of the screen.
+    const MENU_BAR_CLASS: &str = "ShellBarraDeMenus";
+    /// Space between the strip and the first status item on its right.
+    const MENU_BAR_GAP_POINTS: f64 = 10.0;
+    /// Widest space between two status items; anything wider ends the status area.
+    const MENU_BAR_STATUS_GAP_POINTS: f64 = 40.0;
+    /// WacOS's Dynamic Island, whose collapsed pill sits in the middle of the menu bar.
+    const ISLAND_CLASS: &str = "ShellIlha";
+    /// Half the collapsed pill's width, used when the pill cannot be read from the screen.
+    const ISLAND_HALF_POINTS: f64 = 56.0;
+    const CAPTUREBLT: u32 = 0x4000_0000;
+
+    struct MenuBar {
+        rect: RECT,
+        /// Free screen span (`left`, `right`) for the strip, between the island and the status items.
+        span: Option<(i32, i32)>,
+        info: TaskbarInfo,
+    }
+
+    fn visible_window(class: &str) -> Option<HWND> {
+        let class = wide(class);
+        let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        (!hwnd.is_null() && unsafe { IsWindowVisible(hwnd) } != 0).then_some(hwnd)
+    }
+
+    /// Luma of every pixel on screen inside `rect`, row-major and top-down.
+    fn capture_luma(rect: &RECT) -> Option<Vec<u8>> {
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                return None;
+            }
+            let memory = CreateCompatibleDC(screen);
+            let mut header: BITMAPINFO = std::mem::zeroed();
+            header.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(
+                memory,
+                &header,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            let mut luma = None;
+            if !dib.is_null() && !bits.is_null() {
+                let previous = SelectObject(memory, dib);
+                let copied = BitBlt(
+                    memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    screen,
+                    rect.left,
+                    rect.top,
+                    SRCCOPY | CAPTUREBLT,
+                ) != 0;
+                if copied {
+                    let pixels = std::slice::from_raw_parts(
+                        bits.cast::<u8>(),
+                        (width * height * 4) as usize,
+                    );
+                    luma = Some(
+                        pixels
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|pixel| {
+                                ((u32::from(pixel[2]) * 299
+                                    + u32::from(pixel[1]) * 587
+                                    + u32::from(pixel[0]) * 114)
+                                    / 1000) as u8
+                            })
+                            .collect(),
+                    );
+                }
+                SelectObject(memory, previous);
+                DeleteObject(dib);
+            }
+            DeleteDC(memory);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            luma
+        }
+    }
+
+    /// Columns of the menu bar (`rect`, captured as `luma`) the island's collapsed pill covers.
+    fn read_island(rect: &RECT, luma: &[u8], scale: f64) -> Option<(usize, usize)> {
+        let island = visible_window(ISLAND_CLASS)?;
+        let mut bounds: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetWindowRect(island, &mut bounds) } == 0 {
+            return None;
+        }
+        let width = (rect.right - rect.left) as usize;
+        let height = (rect.bottom - rect.top) as usize;
+        let from = (bounds.left - rect.left).clamp(0, width as i32) as usize;
+        let to = (bounds.right - rect.left).clamp(0, width as i32) as usize;
+        let center = (bounds.left + bounds.right) / 2 - rect.left;
+        let half = (ISLAND_HALF_POINTS * scale).round() as i32;
+        let fallback = (
+            (center - half).clamp(0, width as i32) as usize,
+            (center + half).clamp(0, width as i32) as usize,
+        );
+        Some(super::menu_bar_pill(luma, width, height, from, to).unwrap_or(fallback))
+    }
+
+    /// WacOS's menu bar when it is showing and the Windows taskbar is not, with the left edge of
+    /// its status items. `own` is the strip's current place, ignored so it never reads itself.
+    fn read_menu_bar(own: Option<(i32, i32, i32, i32)>) -> Option<MenuBar> {
+        let hwnd = visible_window(MENU_BAR_CLASS)?;
+        if visible_window("Shell_TrayWnd").is_some() {
+            return None;
+        }
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return None;
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if height <= 0 || width <= height * 4 {
+            return None;
+        }
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
+        let gap = (MENU_BAR_GAP_POINTS * scale).round() as i32;
+        let (span, dark) = match capture_luma(&rect) {
+            Some(luma) => {
+                let (columns, rows) = (width as usize, height as usize);
+                let mut ink = super::menu_bar_ink(&luma, columns, rows);
+                if let Some((x, _, w, _)) = own {
+                    let start = (x - rect.left).clamp(0, width) as usize;
+                    let end = (x + w - rect.left).clamp(0, width) as usize;
+                    ink[start..end].iter_mut().for_each(|inked| *inked = false);
+                }
+                let max_gap = (MENU_BAR_STATUS_GAP_POINTS * scale).round() as usize;
+                let dark = super::menu_bar_dark(&luma, columns, rows, &ink);
+                let span = super::menu_bar_status_left(&ink, max_gap).and_then(|status| {
+                    let pill = read_island(&rect, &luma, scale);
+                    super::menu_bar_span(&ink, status, pill, gap.max(0) as usize)
+                        .map(|(left, right)| (rect.left + left as i32, rect.left + right as i32))
+                });
+                (span, dark)
+            }
+            None => (None, true),
+        };
+        Some(MenuBar {
+            rect,
+            span,
+            info: TaskbarInfo {
+                supported: true,
+                height: height as u32,
+                scale,
+                theme: if dark {
+                    TaskbarTheme::Dark
+                } else {
+                    TaskbarTheme::Light
+                },
+                edge: TaskbarEdge::Top,
+                menu_bar: Some(span.map_or(0, |(left, right)| (right - left).max(0) as u32)),
+            },
         })
     }
 
@@ -1650,6 +1934,10 @@ mod platform {
         /// What the app last heard its button should show.
         tray: TraySlot,
         stretch: SlotStretch,
+        /// The strip floating in WacOS's menu bar, with its place and the frame it last painted.
+        menu: Option<Window>,
+        menu_placed: Option<(i32, i32, i32, i32)>,
+        menu_painted: Option<Bitmap>,
     }
 
     thread_local! {
@@ -1720,24 +2008,25 @@ mod platform {
         }
 
         fn sync(&mut self, request_layout: bool) {
+            if let Some(bar) = read_menu_bar(self.menu_placed) {
+                self.publish(&bar.info);
+                if self.window.is_some() {
+                    self.close();
+                }
+                if self.bitmap.is_some() {
+                    self.show_menu_bar(&bar);
+                } else {
+                    self.close_menu_bar();
+                }
+                return;
+            }
+            self.close_menu_bar();
             let taskbar = read_taskbar();
             let info = taskbar
                 .as_ref()
                 .map(|taskbar| taskbar.info.clone())
                 .unwrap_or(TaskbarInfo::UNSUPPORTED);
-            let changed = self.shared.info.lock().map(|mut current| {
-                let changed = *current != info;
-                *current = info.clone();
-                changed
-            });
-            if changed.unwrap_or(false)
-                && self
-                    .app
-                    .emit_to("popup", TASKBAR_INFO_EVENT, &info)
-                    .is_err()
-            {
-                tracing::warn!("could not publish taskbar info");
-            }
+            self.publish(&info);
             match (taskbar, &self.bitmap) {
                 (Some(taskbar), Some(_)) if taskbar.info.supported => {
                     self.show(&taskbar, request_layout)
@@ -1747,6 +2036,13 @@ mod platform {
         }
 
         fn window_destroyed(&mut self, hwnd: HWND) -> Option<HWND> {
+            if let Some(window) = self.menu.as_ref().filter(|window| window.strip == hwnd) {
+                let tooltip = window.tooltip;
+                self.menu = None;
+                self.menu_placed = None;
+                self.menu_painted = None;
+                return Some(tooltip);
+            }
             match &self.window {
                 Some(window) if window.strip == hwnd => {
                     let tooltip = window.tooltip;
@@ -1761,6 +2057,91 @@ mod platform {
     }
 
     impl<R: Runtime> State<R> {
+        fn publish(&mut self, info: &TaskbarInfo) {
+            let changed = self.shared.info.lock().map(|mut current| {
+                let changed = *current != *info;
+                *current = info.clone();
+                changed
+            });
+            if changed.unwrap_or(false)
+                && self.app.emit_to("popup", TASKBAR_INFO_EVENT, info).is_err()
+            {
+                tracing::warn!("could not publish taskbar info");
+            }
+        }
+
+        /// Float the strip in WacOS's menu bar, just left of its status items.
+        fn show_menu_bar(&mut self, bar: &MenuBar) {
+            let alive = self
+                .menu
+                .as_ref()
+                .is_some_and(|window| unsafe { IsWindow(window.strip) } != 0);
+            if !alive {
+                self.close_menu_bar();
+                self.menu = create_floating_window();
+            }
+            let (Some(window), Some(content)) = (self.menu.as_mut(), self.bitmap.as_ref()) else {
+                return;
+            };
+            let Some((left, right)) = bar
+                .span
+                .filter(|(left, right)| content.width as i32 <= right - left)
+            else {
+                if self.menu_placed.take().is_some() {
+                    tracing::warn!("menu bar strip hidden: no free space for it in the menu bar");
+                    unsafe {
+                        SetWindowPos(
+                            window.strip,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+                        )
+                    };
+                }
+                return;
+            };
+            let shown = content;
+            if self.menu_painted.as_ref() != Some(shown) {
+                match paint(window.strip, shown) {
+                    Ok(()) => self.menu_painted = Some(shown.clone()),
+                    Err(error) => {
+                        tracing::warn!("menu bar strip could not be painted: {error}");
+                        return;
+                    }
+                }
+            }
+            let width = shown.width as i32;
+            let height = shown.height as i32;
+            let x = (right - width).max(left);
+            let y = bar.rect.top + (bar.rect.bottom - bar.rect.top - height) / 2;
+            let placement = (x, y, width, height);
+            let flags = if self.menu_placed == Some(placement) {
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+            } else {
+                SWP_NOACTIVATE | SWP_SHOWWINDOW
+            };
+            unsafe { SetWindowPos(window.strip, HWND_TOPMOST, x, y, width, height, flags) };
+            self.menu_placed = Some(placement);
+            style_tooltip(window, &bar.info);
+            update_tooltip(window, &shown.tooltip);
+        }
+
+        fn close_menu_bar(&mut self) {
+            if let Some(window) = self.menu.take() {
+                unsafe {
+                    if !window.tooltip.is_null() {
+                        DestroyWindow(window.tooltip);
+                    }
+                    DestroyWindow(window.strip);
+                }
+            }
+            self.menu_placed = None;
+            self.menu_painted = None;
+        }
+
         fn replace_bitmap(&mut self, bitmap: Option<Bitmap>) -> bool {
             if self.bitmap == bitmap {
                 return false;
@@ -2111,6 +2492,70 @@ mod platform {
         Some(window)
     }
 
+    /// A top-level strip window for WacOS's menu bar; reading the menu bar skips its place.
+    fn create_floating_window() -> Option<Window> {
+        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let class = wide(STRIP_CLASS);
+        let title = wide("Quota Control");
+        let strip = unsafe {
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            )
+        };
+        if strip.is_null() {
+            tracing::warn!(
+                "menu bar strip window could not be created: {}",
+                std::io::Error::last_os_error()
+            );
+            return None;
+        }
+        let tooltip = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                TOOLTIPS_CLASSW,
+                std::ptr::null(),
+                WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                0,
+                0,
+                0,
+                0,
+                strip,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            )
+        };
+        let window = Window {
+            strip,
+            tooltip,
+            tip: wide(""),
+            tip_style: None,
+        };
+        if !tooltip.is_null() {
+            let mut info = tool_info(&window);
+            unsafe {
+                SendMessageW(
+                    tooltip,
+                    TTM_ADDTOOLW,
+                    0,
+                    (&mut info as *mut TTTOOLINFOW) as LPARAM,
+                )
+            };
+        }
+        Some(window)
+    }
+
     /// Match the tooltip to the taskbar it pops up from: dark over a dark taskbar, and a wrap width
     /// that scales with the taskbar's DPI.
     fn style_tooltip(window: &mut Window, info: &TaskbarInfo) {
@@ -2401,6 +2846,9 @@ mod platform {
                 slot: SlotPlacement::default(),
                 tray: TraySlot::Icon,
                 stretch: SlotStretch::default(),
+                menu: None,
+                menu_placed: None,
+                menu_painted: None,
             }));
         });
         unsafe { SetTimer(host, SYNC_TIMER, SYNC_INTERVAL_MS, None) };
@@ -2445,6 +2893,7 @@ mod platform {
                     scale: 1.0,
                     theme: TaskbarTheme::Dark,
                     edge: TaskbarEdge::Bottom,
+                    menu_bar: None,
                 },
             }
         }
@@ -2517,6 +2966,9 @@ mod platform {
                 slot: SlotPlacement::default(),
                 tray: TraySlot::Icon,
                 stretch: SlotStretch::default(),
+                menu: None,
+                menu_placed: None,
+                menu_painted: None,
             };
             (app, state)
         }
@@ -3039,6 +3491,7 @@ mod platform {
                 scale: 1.0,
                 theme: TaskbarTheme::Dark,
                 edge: TaskbarEdge::Top,
+                menu_bar: None,
             }
         }
 
@@ -3137,6 +3590,7 @@ mod platform {
                 TaskbarTheme::Light
             },
             edge: TaskbarEdge::Top,
+            menu_bar: None,
         }
     }
 
@@ -3597,6 +4051,73 @@ mod tests {
     }
 
     #[test]
+    fn menu_bar_status_left_stops_at_the_wide_gap_before_the_status_items() {
+        let mut ink = vec![false; 200];
+        for x in (20..40).chain(150..160).chain(172..182).chain(190..198) {
+            ink[x] = true;
+        }
+        assert_eq!(menu_bar_status_left(&ink, 40), Some(150));
+        assert_eq!(menu_bar_status_left(&ink, 200), Some(20));
+        assert_eq!(menu_bar_status_left(&[false; 50], 40), None);
+    }
+
+    #[test]
+    fn menu_bar_ink_marks_glyph_columns_and_ignores_a_smooth_background() {
+        let (width, height) = (6, 30);
+        let mut luma = vec![0u8; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                luma[y * width + x] = 20 + y as u8;
+            }
+            if (10..20).contains(&y) {
+                luma[y * width + 3] = 240;
+            }
+        }
+        let ink = menu_bar_ink(&luma, width, height);
+        assert_eq!(ink, vec![false, false, false, true, false, false]);
+        assert!(menu_bar_dark(&luma, width, height, &ink));
+        assert!(!menu_bar_dark(
+            &vec![230; width * height],
+            width,
+            height,
+            &vec![false; width]
+        ));
+        assert_eq!(menu_bar_ink(&luma[..10], width, height), vec![false; width]);
+    }
+
+    #[test]
+    fn menu_bar_span_keeps_clear_of_the_island_and_the_status_items() {
+        let mut ink = vec![false; 400];
+        for x in (10..60).chain(300..310).chain(330..340) {
+            ink[x] = true;
+        }
+        assert_eq!(
+            menu_bar_span(&ink, 300, Some((150, 200)), 10),
+            Some((210, 290))
+        );
+        assert_eq!(menu_bar_span(&ink, 300, None, 10), Some((70, 290)));
+        assert_eq!(menu_bar_span(&ink, 300, Some((150, 285)), 10), None);
+        let mut row = vec![200u8; 400 * 4];
+        row.extend((0..400).map(|x| if (150..200).contains(&x) { 0 } else { 200 }));
+        row.extend(vec![200u8; 400 * 3]);
+        assert_eq!(menu_bar_pill(&row, 400, 8, 100, 260), Some((150, 200)));
+        assert_eq!(menu_bar_pill(&row, 400, 8, 0, 100), None);
+    }
+
+    #[test]
+    fn menu_bar_info_reaches_the_popup_and_taskbar_info_omits_it() {
+        let mut info = TaskbarInfo::UNSUPPORTED;
+        assert!(
+            serde_json::to_value(&info)
+                .unwrap()
+                .get("menuBar")
+                .is_none()
+        );
+        info.menu_bar = Some(365);
+        assert_eq!(serde_json::to_value(&info).unwrap()["menuBar"], 365);
+    }
+
+    #[test]
     fn serializes_info_for_the_popup() {
         let info = TaskbarInfo {
             supported: true,
@@ -3604,6 +4125,7 @@ mod tests {
             scale: 1.25,
             theme: TaskbarTheme::Dark,
             edge: TaskbarEdge::Bottom,
+            menu_bar: None,
         };
         let json = serde_json::to_value(&info).unwrap();
         assert_eq!(

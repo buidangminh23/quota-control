@@ -441,6 +441,8 @@ export interface TaskbarInfo {
   /** The taskbar's own (system) theme, which can differ from the app theme. */
   theme: "light" | "dark";
   edge: "bottom" | "top" | "left" | "right";
+  /** Device pixels free for the strip when it floats in a third-party menu bar (WacOS on Windows). */
+  menuBar?: number;
 }
 
 /** One rendered strip frame: PNG in device pixels plus its text and tooltip forms. */
