@@ -21,7 +21,7 @@ import { pushStripFrame, useTaskbarInfo, watchTaskbarInfo } from "./support";
 type Output =
   | { kind: "off"; tooltip: string }
   | { kind: "bars"; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; tooltip: string }
-  | { kind: "text"; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; height: number; scale: number; tooltip: string };
+  | { kind: "text"; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; height: number; scale: number; maxWidth?: number; tooltip: string };
 
 function outputKey(output: Output): string {
   if (output.kind === "off") return `off|${output.tooltip}`;
@@ -29,10 +29,10 @@ function outputKey(output: Output): string {
     .map((group) => `${group.brand}:${group.metrics.map((metric) => `${metric.period ?? ""} ${metric.value}/${metric.fraction.toFixed(3)}`).join(",")}`)
     .join(";");
   if (output.kind === "bars") return `bars|${output.color}|${output.style}|${values}|${output.tooltip}`;
-  return `text|${output.color}|${output.style}|${output.height}|${output.scale}|${values}|${output.tooltip}`;
+  return `text|${output.color}|${output.style}|${output.height}|${output.scale}|${output.maxWidth ?? ""}|${values}|${output.tooltip}`;
 }
 
-async function apply(output: Output, appName: string): Promise<void> {
+async function apply(output: Output, appName: string, describeNatively: boolean): Promise<void> {
   const api = backend();
   if (output.kind === "off") {
     await Promise.all([api.setTrayIcon(null, output.tooltip), pushStripFrame(null)]);
@@ -44,12 +44,23 @@ async function apply(output: Output, appName: string): Promise<void> {
     await Promise.all([api.setTrayIcon(output.content.bars.length > 0 ? png : null, output.tooltip), pushStripFrame(null)]);
     return;
   }
-  const frame = await renderTextStrip(output.content, output.height, output.scale, output.color, output.style);
-  const native = frame && output.style === "menuBar" ? await describe(output.content, output.height, output.scale) : null;
+  const frame = await renderFitted(output);
+  const native = frame && describeNatively && output.style === "menuBar" ? await describe(output.content, output.height, output.scale) : null;
   await Promise.all([
     api.setTrayIcon(null, appName),
     pushStripFrame(frame ? { ...frame, text: stripText(output.content), tooltip: output.tooltip, ...(native ? { native } : {}) } : null),
   ]);
+}
+
+/** The text strip, leaving out its last groups while it is wider than the space it floats in. */
+async function renderFitted(output: Extract<Output, { kind: "text" }>): Promise<Awaited<ReturnType<typeof renderTextStrip>>> {
+  let groups = output.content.groups;
+  for (;;) {
+    const frame = await renderTextStrip({ ...output.content, groups }, output.height, output.scale, output.color, output.style);
+    if (output.maxWidth === undefined || !frame || frame.width <= output.maxWidth) return frame;
+    if (groups.length <= 1) return null;
+    groups = groups.slice(0, -1);
+  }
 }
 
 /** The strip as a description for macOS to draw, with the color logos of the brands that have one. */
@@ -109,14 +120,14 @@ export function useTaskbarStrip(): void {
     const tooltip = empty ? messages.strip.tooltipEmpty : `${appName}\n${stripSummary(content)}`;
     let output: Output;
     if (!showStrip || empty) output = { kind: "off", tooltip: empty ? messages.strip.tooltipEmpty : appName };
-    else if (taskbar?.supported && iconStyle === "text") output = { kind: "text", content, color, style, height: taskbar.height, scale: taskbar.scale, tooltip };
+    else if (taskbar?.supported && iconStyle === "text") output = { kind: "text", content, color, style, height: taskbar.height, scale: taskbar.scale, maxWidth: taskbar.menuBar, tooltip };
     else output = { kind: "bars", content, color, style, tooltip };
     const key = outputKey(output);
     if (key === lastKey.current) return;
     if (retry.current !== null) clearTimeout(retry.current);
     lastKey.current = key;
     queue.current = queue.current
-      .then(() => apply(output, appName))
+      .then(() => apply(output, appName, info?.platform === "macos"))
       .catch((error: unknown) => {
         lastKey.current = null;
         console.error("Updating the taskbar failed", error);
