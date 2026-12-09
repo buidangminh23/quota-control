@@ -849,14 +849,15 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW,
         FindWindowW, GW_CHILD, GetMessageW, GetParent, GetWindow, GetWindowRect, HWND_TOP,
-        HWND_TOPMOST, IDC_ARROW, IsChild, IsWindow, IsWindowVisible, LoadCursorW, MA_NOACTIVATE,
-        MSG, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SWP_ASYNCWINDOWPOS,
-        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
-        SetTimer, SetWindowPos, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP,
-        WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY,
-        WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_POPUP, WS_VISIBLE, WindowFromPoint,
+        HWND_TOPMOST, IDC_ARROW, IsChild, IsIconic, IsWindow, IsWindowVisible, LoadCursorW,
+        MA_NOACTIVATE, MSG, PostMessageW, RegisterClassExW, RegisterWindowMessageW,
+        SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW, SetTimer, SetWindowPos, ShowWindow,
+        TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DISPLAYCHANGE, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+        WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+        WindowFromPoint,
     };
 
     use windows::Win32::System::Com::{
@@ -1134,8 +1135,15 @@ mod platform {
         (!hwnd.is_null() && unsafe { IsWindowVisible(hwnd) } != 0).then_some(hwnd)
     }
 
-    /// Luma of every pixel on screen inside `rect`, row-major and top-down.
-    fn capture_luma(rect: &RECT) -> Option<Vec<u8>> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PrintWindow(hwnd: HWND, hdc: windows_sys::Win32::Graphics::Gdi::HDC, flags: u32) -> i32;
+    }
+    const PW_RENDERFULLCONTENT: u32 = 2;
+
+    /// Luma of every pixel inside `rect`, row-major and top-down: what the screen shows there, or with
+    /// `window`, only that window's own content, which leaves out the strip floating over it.
+    fn capture_luma(rect: &RECT, window: Option<HWND>) -> Option<Vec<u8>> {
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
         if width <= 0 || height <= 0 {
@@ -1169,17 +1177,22 @@ mod platform {
             let mut luma = None;
             if !dib.is_null() && !bits.is_null() {
                 let previous = SelectObject(memory, dib);
-                let copied = BitBlt(
-                    memory,
-                    0,
-                    0,
-                    width,
-                    height,
-                    screen,
-                    rect.left,
-                    rect.top,
-                    SRCCOPY | CAPTUREBLT,
-                ) != 0;
+                let copied = match window {
+                    Some(window) => PrintWindow(window, memory, PW_RENDERFULLCONTENT) != 0,
+                    None => {
+                        BitBlt(
+                            memory,
+                            0,
+                            0,
+                            width,
+                            height,
+                            screen,
+                            rect.left,
+                            rect.top,
+                            SRCCOPY | CAPTUREBLT,
+                        ) != 0
+                    }
+                };
                 if copied {
                     let pixels = std::slice::from_raw_parts(
                         bits.cast::<u8>(),
@@ -1247,7 +1260,7 @@ mod platform {
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
         let gap = (MENU_BAR_GAP_POINTS * scale).round() as i32;
-        let (span, dark) = match capture_luma(&rect) {
+        let (span, dark) = match capture_luma(&rect, None) {
             Some(luma) => {
                 let (columns, rows) = (width as usize, height as usize);
                 let mut ink = super::menu_bar_ink(&luma, columns, rows);
@@ -1255,6 +1268,12 @@ mod platform {
                     let start = (x - rect.left).clamp(0, width) as usize;
                     let end = (x + w - rect.left).clamp(0, width) as usize;
                     ink[start..end].iter_mut().for_each(|inked| *inked = false);
+                }
+                if let Some(own_content) = capture_luma(&rect, Some(hwnd)) {
+                    let drawn = super::menu_bar_ink(&own_content, columns, rows);
+                    ink.iter_mut()
+                        .zip(drawn)
+                        .for_each(|(inked, drawn)| *inked |= drawn);
                 }
                 let max_gap = (MENU_BAR_STATUS_GAP_POINTS * scale).round() as usize;
                 let dark = super::menu_bar_dark(&luma, columns, rows, &ink);
@@ -2118,7 +2137,21 @@ mod platform {
             let x = (right - width).max(left);
             let y = bar.rect.top + (bar.rect.bottom - bar.rect.top - height) / 2;
             let placement = (x, y, width, height);
-            let flags = if self.menu_placed == Some(placement) {
+            let iconic = unsafe { IsIconic(window.strip) } != 0;
+            let mut actual: RECT = unsafe { std::mem::zeroed() };
+            let in_place = !iconic
+                && unsafe { IsWindowVisible(window.strip) } != 0
+                && unsafe { GetWindowRect(window.strip, &mut actual) } != 0
+                && (
+                    actual.left,
+                    actual.top,
+                    actual.right - actual.left,
+                    actual.bottom - actual.top,
+                ) == placement;
+            if iconic {
+                unsafe { ShowWindow(window.strip, SW_SHOWNOACTIVATE) };
+            }
+            let flags = if in_place && self.menu_placed == Some(placement) {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
             } else {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW
