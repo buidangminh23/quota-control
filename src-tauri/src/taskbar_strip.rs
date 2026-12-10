@@ -189,6 +189,12 @@ pub fn decode_frame(frame: &StripFrame) -> Result<Bitmap, String> {
     if bytes.len() > MAX_PNG_BYTES || bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("Expected a PNG strip frame".into());
     }
+    if bytes[8..16] != *b"\0\0\0\rIHDR"
+        || bytes[16..20] != frame.width.to_be_bytes()
+        || bytes[20..24] != frame.height.to_be_bytes()
+    {
+        return Err("Strip frame size does not match its PNG".into());
+    }
     let image = tauri::image::Image::from_bytes(bytes)
         .map_err(|_| "The strip frame is not a readable PNG".to_string())?;
     if image.width() != frame.width || image.height() != frame.height {
@@ -3870,6 +3876,13 @@ mod tests {
         let mut lying = frame();
         lying.width = 3;
         assert!(decode_frame(&lying).is_err());
+        let mut oversized_header = frame();
+        oversized_header.png.truncate(24);
+        oversized_header.png[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(
+            decode_frame(&oversized_header).unwrap_err(),
+            "Strip frame size does not match its PNG"
+        );
         let mut garbage = frame();
         garbage.png = vec![0; 64];
         assert!(decode_frame(&garbage).is_err());

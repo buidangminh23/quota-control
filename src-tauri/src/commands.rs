@@ -76,11 +76,15 @@ pub fn resize_popup(app: AppHandle, height: f64) -> Result<(), String> {
         .ok_or("Popup is unavailable")?;
     #[cfg(not(target_os = "macos"))]
     crate::position_popup(&app)?;
-    let scale = window.scale_factor().map_err(safe_error)?;
-    let work_area = window
-        .current_monitor()
-        .map_err(safe_error)?
-        .map(|monitor| crate::popup_work_area(&monitor).size);
+    #[cfg(not(target_os = "macos"))]
+    let (_, monitor) = crate::popup_anchor_monitor(&app, &window)?;
+    #[cfg(target_os = "macos")]
+    let monitor = window.current_monitor().map_err(safe_error)?;
+    let scale = match &monitor {
+        Some(monitor) => monitor.scale_factor(),
+        None => window.scale_factor().map_err(safe_error)?,
+    };
+    let work_area = monitor.map(|monitor| crate::popup_work_area(&monitor).size);
     #[cfg(not(target_os = "macos"))]
     {
         let inner = window.inner_size().map_err(safe_error)?;

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use uc_core::http::{HttpClient, HttpRequest};
+use uc_core::http::{HttpClient, HttpRequest, HttpResponse};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReadinessError {
@@ -71,6 +71,40 @@ fn response_status(status: u16) -> Result<(), ReadinessError> {
     }
 }
 
+async fn public_asset(
+    http: &dyn HttpClient,
+    method: &str,
+    url: String,
+    limit: Option<usize>,
+) -> Result<HttpResponse, ReadinessError> {
+    let request = |url: String| {
+        let mut request = HttpRequest::new(method, url);
+        request.max_response_bytes = limit;
+        request
+    };
+    let response = http
+        .send(request(url))
+        .await
+        .map_err(|_| ReadinessError::Network)?;
+    if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+        return Ok(response);
+    }
+    let cdn = response
+        .header("location")
+        .and_then(|location| url::Url::parse(location).ok())
+        .filter(|url| {
+            url.scheme() == "https"
+                && url.host_str() == Some("release-assets.githubusercontent.com")
+                && url.port_or_known_default() == Some(443)
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+        .ok_or(ReadinessError::Incomplete)?;
+    http.send(request(cdn.into()))
+        .await
+        .map_err(|_| ReadinessError::Network)
+}
+
 pub(super) async fn verify(
     http: &dyn HttpClient,
     manifest: &Value,
@@ -78,10 +112,7 @@ pub(super) async fn verify(
 ) -> Result<(), ReadinessError> {
     let packages = packages(manifest, version)?;
     let base = format!("{ROOT}/v{version}");
-    let sums = http
-        .send(HttpRequest::get(format!("{base}/SHA256SUMS")).max_response_bytes(32 * 1024))
-        .await
-        .map_err(|_| ReadinessError::Network)?;
+    let sums = public_asset(http, "GET", format!("{base}/SHA256SUMS"), Some(32 * 1024)).await?;
     response_status(sums.status)?;
     let mut checksums = BTreeMap::new();
     for line in sums.text().lines() {
@@ -104,14 +135,14 @@ pub(super) async fn verify(
         "aarch64"
     };
     let dmg = format!("Quota-Control_{version}_{mac_arch}.dmg");
-    for name in packages.keys().chain(std::iter::once(&dmg)) {
-        if !checksums.contains_key(name) {
-            return Err(ReadinessError::Incomplete);
-        }
-        let response = http
-            .send(HttpRequest::new("HEAD", format!("{base}/{name}")))
-            .await
-            .map_err(|_| ReadinessError::Network)?;
+    let assets = packages.keys().chain(std::iter::once(&dmg));
+    if assets.clone().any(|name| !checksums.contains_key(name)) {
+        return Err(ReadinessError::Incomplete);
+    }
+    let base = &base;
+    let packages = &packages;
+    futures::future::try_join_all(assets.map(|name| async move {
+        let response = public_asset(http, "HEAD", format!("{base}/{name}"), None).await?;
         response_status(response.status)?;
         if response
             .header("content-length")
@@ -121,16 +152,16 @@ pub(super) async fn verify(
             return Err(ReadinessError::Incomplete);
         }
         if let Some(signature) = packages.get(name) {
-            let response = http
-                .send(HttpRequest::get(format!("{base}/{name}.sig")).max_response_bytes(16 * 1024))
-                .await
-                .map_err(|_| ReadinessError::Network)?;
+            let response =
+                public_asset(http, "GET", format!("{base}/{name}.sig"), Some(16 * 1024)).await?;
             response_status(response.status)?;
             if response.text().trim() != signature.trim() {
                 return Err(ReadinessError::Incomplete);
             }
         }
-    }
+        Ok(())
+    }))
+    .await?;
     Ok(())
 }
 
@@ -138,7 +169,7 @@ pub(super) async fn verify(
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use uc_core::http::{HttpError, HttpResponse};
+    use uc_core::http::HttpError;
 
     fn manifest() -> Value {
         let mut value = serde_json::json!({"version":"0.3.10", "platforms":{}});
@@ -193,13 +224,14 @@ mod tests {
     #[ignore = "read-only network probe against published GitHub assets"]
     async fn published_release_passes_the_real_http_client() {
         let http = uc_core::http::ReqwestHttpClient::shared();
-        let response = http
-            .send(
-                HttpRequest::get(format!("{ROOT}/v0.3.10/latest.json"))
-                    .max_response_bytes(64 * 1024),
-            )
-            .await
-            .unwrap();
+        let response = public_asset(
+            http.as_ref(),
+            "GET",
+            format!("{ROOT}/v0.3.10/latest.json"),
+            Some(64 * 1024),
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status, 200);
         let manifest: Value = response.json().unwrap();
         assert_eq!(verify(http.as_ref(), &manifest, "0.3.10").await, Ok(()));
@@ -267,6 +299,69 @@ mod tests {
             verify(&release, &manifest(), "0.3.10").await,
             Err(ReadinessError::Incomplete)
         );
+    }
+
+    #[tokio::test]
+    async fn assets_can_be_checked_concurrently() {
+        struct ConcurrentRelease(tokio::sync::Barrier);
+        #[async_trait::async_trait]
+        impl HttpClient for ConcurrentRelease {
+            async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+                if request.method == "HEAD" {
+                    self.0.wait().await;
+                }
+                Release {
+                    status: 200,
+                    missing: None,
+                    signature: "signed-package",
+                }
+                .send(request)
+                .await
+            }
+        }
+        let http = ConcurrentRelease(tokio::sync::Barrier::new(5));
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            verify(&http, &manifest(), "0.3.10"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn public_asset_redirects_only_to_the_release_cdn() {
+        struct Redirect(&'static str);
+        #[async_trait::async_trait]
+        impl HttpClient for Redirect {
+            async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+                assert!(request.headers.is_empty() && request.body.is_none());
+                assert_eq!(request.max_response_bytes, Some(1024));
+                let first = request.url.starts_with(ROOT);
+                Ok(HttpResponse {
+                    status: if first { 302 } else { 200 },
+                    headers: HashMap::from([("location".into(), self.0.into())]),
+                    body: Vec::new(),
+                })
+            }
+        }
+        for (url, allowed) in [
+            ("https://release-assets.githubusercontent.com/package", true),
+            ("https://other.example/package", false),
+            ("http://release-assets.githubusercontent.com/package", false),
+        ] {
+            assert_eq!(
+                public_asset(
+                    &Redirect(url),
+                    "GET",
+                    format!("{ROOT}/v1/mock.sig"),
+                    Some(1024)
+                )
+                .await
+                .is_ok_and(|reply| reply.status == 200),
+                allowed
+            );
+        }
     }
 
     #[tokio::test]

@@ -19,6 +19,7 @@ type BillingChanges = HashMap<String, Option<chrono::DateTime<Utc>>>;
 pub struct ChatWindows {
     operations: tokio::sync::Mutex<()>,
     browser_billing: SharedChromeConnection,
+    chrome_retry: parking_lot::Mutex<Option<ChromeFailure>>,
     loaded: parking_lot::Mutex<HashSet<String>>,
     billing_requested: tokio::sync::Notify,
 }
@@ -266,7 +267,7 @@ async fn connect_account_billing(app: &AppHandle, account_id: &str) -> Result<bo
         billing_provider(account_id).ok_or("Billing requires a supported connected account")?;
     let periods = uc_providers::BillingPeriods::default_store();
     let windows = app.state::<ChatWindows>();
-    let chrome = read_chrome_billing(provider, &windows.browser_billing).await;
+    let chrome = read_chrome_billing(provider, &windows, true).await;
     if let Err(error) = &chrome {
         tracing::debug!(%error, "The billing connection could not use Chrome");
     }
@@ -886,7 +887,7 @@ pub async fn run_billing_reader(app: AppHandle) {
             if !browser_billing_enabled(provider, &account_ids) {
                 continue;
             }
-            match read_chrome_billing(provider, &windows.browser_billing).await {
+            match read_chrome_billing(provider, &windows, false).await {
                 Ok(reads) => {
                     report_browser_billing(&app, provider, &account_ids, &reads).await;
                     match store_chrome_billing(&periods, provider, reads, Utc::now()) {
@@ -906,7 +907,7 @@ pub async fn run_billing_reader(app: AppHandle) {
                         }
                     }
                 }
-                Err(error) => tracing::info!(%error, provider, "Browser billing diagnostic"),
+                Err(error) => tracing::debug!(%error, provider, "Browser billing diagnostic"),
             }
         }
         for session in sessions
@@ -1057,15 +1058,73 @@ fn local_debugger_url(raw: &str, port: u16) -> Option<Url> {
     Some(url)
 }
 
-async fn read_chrome_billing(
-    provider: &str,
-    shared: &SharedChromeConnection,
-) -> Result<Vec<BillingRead>, String> {
-    let socket = chrome_billing_endpoint().await?;
-    read_chrome_billing_shared(provider, &socket, shared).await
+#[derive(Clone, PartialEq, Eq)]
+struct ChromeEndpoint {
+    socket: Url,
+    modified: Option<std::time::SystemTime>,
 }
 
-async fn chrome_billing_endpoint() -> Result<Url, String> {
+struct ChromeFailure {
+    endpoint: ChromeEndpoint,
+    count: u32,
+    until: std::time::Instant,
+}
+
+impl ChromeFailure {
+    fn record(last: Option<&Self>, endpoint: ChromeEndpoint, now: std::time::Instant) -> Self {
+        let count = last
+            .filter(|last| last.endpoint == endpoint)
+            .map_or(1, |last| last.count.saturating_add(1));
+        let seconds = (60_u64 << (count - 1).min(8)).min(4 * 3600);
+        Self {
+            endpoint,
+            count,
+            until: now + Duration::from_secs(seconds),
+        }
+    }
+
+    fn defers(&self, endpoint: &ChromeEndpoint, manual: bool, now: std::time::Instant) -> bool {
+        !manual && self.endpoint == *endpoint && now < self.until
+    }
+}
+
+async fn read_chrome_billing(
+    provider: &str,
+    windows: &ChatWindows,
+    manual: bool,
+) -> Result<Vec<BillingRead>, String> {
+    let endpoint = chrome_billing_endpoint().await?;
+    if windows
+        .chrome_retry
+        .lock()
+        .as_ref()
+        .is_some_and(|last| last.defers(&endpoint, manual, std::time::Instant::now()))
+    {
+        return Err(billing_failure("chrome_connect_deferred"));
+    }
+    let result =
+        read_chrome_billing_shared(provider, &endpoint.socket, &windows.browser_billing).await;
+    if let Err(error) = &result {
+        if error == &billing_failure("chrome_connect_timeout")
+            || error == &billing_failure("chrome_connect_failed")
+        {
+            let mut retry = windows.chrome_retry.lock();
+            let failure =
+                ChromeFailure::record(retry.as_ref(), endpoint, std::time::Instant::now());
+            if failure.count == 1 {
+                tracing::info!(%error, "Browser billing connection failed");
+            } else {
+                tracing::debug!(%error, "Browser billing connection failed again");
+            }
+            *retry = Some(failure);
+        }
+    } else {
+        windows.chrome_retry.lock().take();
+    }
+    result
+}
+
+async fn chrome_billing_endpoint() -> Result<ChromeEndpoint, String> {
     let unavailable = || billing_failure("chrome_endpoint_unavailable");
     let directory = chrome_data_directory().ok_or_else(unavailable)?;
     let state: Value = serde_json::from_slice(
@@ -1078,20 +1137,22 @@ async fn chrome_billing_endpoint() -> Result<Url, String> {
         return Err(billing_failure("chrome_default_profile_guard"));
     }
     let port_file = directory.join("DevToolsActivePort");
-    if tokio::fs::metadata(&port_file)
+    let metadata = tokio::fs::metadata(&port_file)
         .await
-        .map_err(|_| unavailable())?
-        .len()
-        > 256
-    {
+        .map_err(|_| unavailable())?;
+    if metadata.len() > 256 {
         return Err(unavailable());
     }
     let text = tokio::fs::read_to_string(port_file)
         .await
         .map_err(|_| unavailable())?;
     let (port, browser_path) = chrome_port(&text).ok_or_else(unavailable)?;
-    local_debugger_url(&format!("ws://127.0.0.1:{port}{browser_path}"), port)
-        .ok_or_else(unavailable)
+    let socket = local_debugger_url(&format!("ws://127.0.0.1:{port}{browser_path}"), port)
+        .ok_or_else(unavailable)?;
+    Ok(ChromeEndpoint {
+        socket,
+        modified: metadata.modified().ok(),
+    })
 }
 
 fn chrome_default_profile(state: &Value) -> bool {
@@ -1114,46 +1175,52 @@ async fn read_chrome_billing_shared(
     socket: &Url,
     shared: &SharedChromeConnection,
 ) -> Result<Vec<BillingRead>, String> {
-    let mut stored = shared.lock().await;
+    let busy = || billing_failure("chrome_connection_busy");
+    let acquire = || tokio::time::timeout(Duration::from_millis(500), shared.socket.lock());
+    let mut stored = acquire().await.map_err(|_| busy())?;
     if stored
         .as_ref()
-        .is_some_and(|connection| connection.endpoint != *socket || connection.broken)
+        .is_none_or(|connection| connection.endpoint != *socket || connection.broken)
     {
-        stored.take();
-    }
-    if stored.is_none() {
-        use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-        let configuration = WebSocketConfig::default()
+        let _connecting = shared.connecting.try_lock().map_err(|_| busy())?;
+        drop(stored);
+        let port = socket
+            .port()
+            .ok_or_else(|| billing_failure("chrome_connect_failed"))?;
+        let stream = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
+        )
+        .await
+        .map_err(|_| billing_failure("chrome_connect_timeout"))?
+        .map_err(|_| billing_failure("chrome_connect_failed"))?;
+        let configuration = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
             .max_message_size(Some(1024 * 1024))
             .max_frame_size(Some(1024 * 1024));
-        let connect_timeout = Duration::from_secs(120);
-        #[cfg(test)]
-        let connect_timeout = if matches!(
-            std::env::var("UC_BILLING_PROBE_PROVIDER").as_deref(),
-            Ok("claude" | "codex")
-        ) {
-            Duration::from_secs(600)
-        } else {
-            connect_timeout
-        };
         let (connection, _) = tokio::time::timeout(
-            connect_timeout,
-            tokio_tungstenite::connect_async_with_config(
+            Duration::from_secs(120),
+            tokio_tungstenite::client_async_with_config(
                 socket.as_str(),
+                stream,
                 Some(configuration),
-                false,
             ),
         )
         .await
         .map_err(|_| billing_failure("chrome_connect_timeout"))?
         .map_err(|_| billing_failure("chrome_connect_failed"))?;
-        *stored = Some(ChromeConnection {
-            id: uuid::Uuid::new_v4(),
-            endpoint: socket.clone(),
-            socket: connection,
-            next_id: 0,
-            broken: false,
-        });
+        stored = acquire().await.map_err(|_| busy())?;
+        if stored
+            .as_ref()
+            .is_none_or(|existing| existing.endpoint != *socket || existing.broken)
+        {
+            *stored = Some(ChromeConnection {
+                id: uuid::Uuid::new_v4(),
+                endpoint: socket.clone(),
+                socket: connection,
+                next_id: 0,
+                broken: false,
+            });
+        }
     }
     let connection = stored.as_mut().unwrap();
     tokio::time::timeout(
@@ -1331,10 +1398,15 @@ fn parse_chrome_billing_response(response: &Value) -> Result<BillingRead, String
         .map_err(|_| billing_failure("chrome_read_schema"))
 }
 
-type ChromeSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type ChromeSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-type SharedChromeConnection = std::sync::Arc<tokio::sync::Mutex<Option<ChromeConnection>>>;
+#[derive(Default)]
+struct ChromeSlot {
+    socket: tokio::sync::Mutex<Option<ChromeConnection>>,
+    connecting: tokio::sync::Mutex<()>,
+}
+
+type SharedChromeConnection = std::sync::Arc<ChromeSlot>;
 
 struct ChromeConnection {
     id: uuid::Uuid,
@@ -1370,7 +1442,7 @@ impl Drop for ChromeTargetGuard {
             return;
         };
         runtime.spawn(async move {
-            let mut stored = shared.lock().await;
+            let mut stored = shared.socket.lock().await;
             if stored.as_ref().is_some_and(|connection| connection.id == connection_id && connection.endpoint == endpoint && (connection.broken || creating_target)) {
                 stored.take();
                 return;
@@ -1487,6 +1559,48 @@ fn store_chrome_billing(
 mod tests {
     use super::*;
 
+    #[test]
+    fn chrome_retry_expires_and_resets_on_endpoint_changes_or_manual_requests() {
+        let endpoint = ChromeEndpoint {
+            socket: Url::parse("ws://127.0.0.1:1/devtools/browser/fixture").unwrap(),
+            modified: None,
+        };
+        let now = std::time::Instant::now();
+        let first = ChromeFailure::record(None, endpoint.clone(), now);
+        let mut last = ChromeFailure::record(Some(&first), endpoint.clone(), now);
+        assert!(first.until < last.until);
+        assert!(last.defers(&endpoint, false, now));
+        assert!(!last.defers(&endpoint, true, now));
+        assert!(!last.defers(&endpoint, false, last.until));
+        let changed = ChromeEndpoint {
+            modified: Some(std::time::SystemTime::UNIX_EPOCH),
+            ..endpoint.clone()
+        };
+        assert!(!last.defers(&changed, false, now));
+        assert_eq!(ChromeFailure::record(Some(&last), changed, now).count, 1);
+        for _ in 0..100 {
+            last = ChromeFailure::record(Some(&last), endpoint.clone(), now);
+        }
+        assert_eq!(last.until - now, Duration::from_secs(4 * 3600));
+    }
+
+    #[tokio::test]
+    async fn pending_browser_handshake_leaves_shared_connection_available() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket =
+            Url::parse(&format!("ws://{}/fixture", listener.local_addr().unwrap())).unwrap();
+        let shared: SharedChromeConnection = Default::default();
+        let other = shared.clone();
+        let reader =
+            tokio::spawn(
+                async move { read_chrome_billing_shared("claude", &socket, &other).await },
+            );
+        let (_stream, _) = listener.accept().await.unwrap();
+        assert!(shared.socket.try_lock().is_ok());
+        assert!(shared.connecting.try_lock().is_err());
+        reader.abort();
+    }
+
     #[tokio::test]
     #[ignore = "Read-only probe using an already signed-in Chrome Default profile"]
     async fn existing_browser_login_confirms_connected_account_billing() {
@@ -1494,7 +1608,7 @@ mod tests {
             std::env::var("UC_BILLING_PROBE_PROVIDER").unwrap_or_else(|_| "codex".into());
         assert!(matches!(provider.as_str(), "claude" | "codex"));
         let started = std::time::Instant::now();
-        let result = read_chrome_billing(&provider, &Default::default()).await;
+        let result = read_chrome_billing(&provider, &Default::default(), true).await;
         eprintln!(
             "Billing diagnostic: elapsed_ms={}",
             started.elapsed().as_millis()
@@ -2308,7 +2422,7 @@ mod tests {
                 .unwrap();
             assert_eq!(reads[0].state, "ready");
             if index == 0 {
-                let current_id = shared.lock().await.as_ref().unwrap().id;
+                let current_id = shared.socket.lock().await.as_ref().unwrap().id;
                 drop(ChromeTargetGuard {
                     connection: shared.clone(),
                     connection_id: uuid::Uuid::new_v4(),
@@ -2319,7 +2433,7 @@ mod tests {
                     creating_target: true,
                 });
                 tokio::task::yield_now().await;
-                assert_eq!(shared.lock().await.as_ref().unwrap().id, current_id);
+                assert_eq!(shared.socket.lock().await.as_ref().unwrap().id, current_id);
             }
         }
         tokio::time::timeout(Duration::from_secs(2), server)

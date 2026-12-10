@@ -36,7 +36,6 @@ pub fn trim_after_update(profile_root: &Path, version: &str) {
     }
     let browser = profile_root.join("EBWebView").join("Default");
     let mut freed = 0u64;
-    let mut complete = true;
     for name in DISPOSABLE {
         let folder = browser.join(name);
         let Ok(metadata) = std::fs::symlink_metadata(&folder) else {
@@ -49,7 +48,6 @@ pub fn trim_after_update(profile_root: &Path, version: &str) {
         match std::fs::remove_dir_all(&folder) {
             Ok(()) => freed += size,
             Err(error) => {
-                complete = false;
                 tracing::info!("webview cache {name} kept for now: {error}");
             }
         }
@@ -60,8 +58,8 @@ pub fn trim_after_update(profile_root: &Path, version: &str) {
             freed / 1_048_576
         );
     }
-    if complete && std::fs::create_dir_all(profile_root).is_ok() {
-        let _ = std::fs::write(&marker, version);
+    if let Err(error) = uc_core::paths::write_atomic(&marker, version.as_bytes()) {
+        tracing::warn!(%error, "Could not record the cache trim attempt");
     }
 }
 
@@ -107,6 +105,23 @@ mod tests {
             std::fs::read_to_string(dir.path().join(MARKER)).unwrap(),
             "0.3.57"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_cache_is_only_trimmed_once_per_version() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir.path().join("EBWebView/Default/Code Cache/js/entry"))
+            .unwrap();
+        trim_after_update(dir.path(), "1");
+        drop(held);
+        trim_after_update(dir.path(), "1");
+        assert!(present(dir.path(), "Code Cache"));
     }
 
     #[test]

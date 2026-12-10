@@ -54,6 +54,18 @@ pub(crate) fn flush_log() {
     drop(LOG_GUARD.lock().take());
 }
 
+fn unicode_gui_arguments(arguments: &[std::ffi::OsString]) -> Option<Vec<String>> {
+    arguments
+        .iter()
+        .any(|argument| argument.to_str().is_none())
+        .then(|| {
+            arguments
+                .iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect()
+        })
+}
+
 pub fn run() -> anyhow::Result<()> {
     #[cfg(not(windows))]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--cli") {
@@ -62,11 +74,18 @@ pub fn run() -> anyhow::Result<()> {
             .map(|argument| argument.to_string_lossy().into_owned());
         std::process::exit(uc_api::cli::main(arguments));
     }
-    if std::env::args().any(|arg| arg == "--diagnose") {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if arguments.iter().any(|arg| arg == "--diagnose") {
         return diagnose();
     }
-    if std::env::args().any(|arg| arg == "--unregister-cli") {
+    if arguments.iter().any(|arg| arg == "--unregister-cli") {
         return cli_install::unregister().map_err(anyhow::Error::msg);
+    }
+    if let Some(arguments) = unicode_gui_arguments(&arguments) {
+        std::process::Command::new(std::env::current_exe()?)
+            .args(arguments)
+            .spawn()?;
+        return Ok(());
     }
     std::fs::create_dir_all(uc_core::paths::log_dir())?;
     let appender = tracing_appender::rolling::Builder::new()
@@ -89,13 +108,6 @@ pub fn run() -> anyhow::Result<()> {
         tracing::info!(target: "updates", "the update to {version} is still installing; this launch steps aside");
         flush_log();
         return Ok(());
-    }
-    #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        webview_cache::trim_after_update(
-            &std::path::Path::new(&local).join("com.buidangminh.usagecontrol"),
-            env!("CARGO_PKG_VERSION"),
-        );
     }
 
     #[cfg(target_os = "linux")]
@@ -171,6 +183,13 @@ pub fn run() -> anyhow::Result<()> {
             updates::acknowledge_update,
         ]))
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                webview_cache::trim_after_update(
+                    &std::path::Path::new(&local).join("com.buidangminh.usagecontrol"),
+                    env!("CARGO_PKG_VERSION"),
+                );
+            }
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             system::keep_launch_at_login(app.handle());
@@ -187,6 +206,12 @@ pub fn run() -> anyhow::Result<()> {
             app.manage(service);
             app.manage(chat_store::ChatStore::default_store());
             app.manage(chat_commands::ChatWindows::default());
+            #[cfg(target_os = "linux")]
+            {
+                use gdk::prelude::*;
+                let wayland = gdk::Display::default().is_some_and(|display| display.type_().name() == "GdkWaylandDisplay");
+                app.manage(WaylandDisplay(wayland));
+            }
             app.manage(PopupAnchor::default());
             app.manage(PopupClicks::default());
             app.manage(commands::TrayImage::default());
@@ -634,27 +659,46 @@ fn linux_popup_work_area(mut area: PhysicalRect<i32, u32>, scale: f64) -> Physic
 }
 
 #[cfg(target_os = "linux")]
+struct WaylandDisplay(bool);
+
+#[cfg(target_os = "linux")]
 fn linux_panel_anchor(window: &tauri::WebviewWindow) -> Option<PhysicalRect<i32, u32>> {
-    let pointer = window.cursor_position().ok();
+    let wayland = window.state::<WaylandDisplay>().0;
+    let pointer = window
+        .cursor_position()
+        .ok()
+        .and_then(|p| panel_pointer(p.x, p.y, wayland));
     let monitor = pointer
-        .and_then(|pointer| {
-            linux_monitor_at_point(
-                window,
-                PhysicalPosition::new(pointer.x as i32, pointer.y as i32),
-            )
-        })
+        .and_then(|pointer| linux_monitor_at_point(window, pointer))
         .or_else(|| window.current_monitor().ok().flatten())
         .or_else(|| window.primary_monitor().ok().flatten())?;
-    let area = popup_work_area(&monitor);
-    Some(PhysicalRect {
-        position: PhysicalPosition::new(
-            pointer.map_or(area.position.x + area.size.width as i32, |point| {
-                point.x.round() as i32
-            }),
-            area.position.y,
-        ),
+    Some(panel_anchor(*monitor.work_area(), pointer))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn panel_pointer(x: f64, y: f64, wayland: bool) -> Option<PhysicalPosition<i32>> {
+    (!(wayland && x == 0.0 && y == 0.0))
+        .then(|| PhysicalPosition::new(x.round() as i32, y.round() as i32))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn panel_anchor(
+    area: PhysicalRect<i32, u32>,
+    pointer: Option<PhysicalPosition<i32>>,
+) -> PhysicalRect<i32, u32> {
+    let right = area.position.x + area.size.width.saturating_sub(1) as i32;
+    let top = area.position.y;
+    let bottom = top + area.size.height.saturating_sub(1) as i32;
+    let point = pointer.unwrap_or(PhysicalPosition::new(right, top));
+    let y = if point.y.abs_diff(top) <= point.y.abs_diff(bottom) {
+        top
+    } else {
+        bottom
+    };
+    PhysicalRect {
+        position: PhysicalPosition::new(point.x.clamp(area.position.x, right), y),
         size: PhysicalSize::new(0, 0),
-    })
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -677,13 +721,14 @@ fn linux_monitor_at_point(
         })
 }
 
-/// Center the popup on its anchor (falling back to the tray icon), opening away from the screen
-/// edge the anchor sits on and staying inside that monitor's work area.
 #[cfg(not(target_os = "macos"))]
-fn position_popup(app: &AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("popup")
-        .ok_or("Popup is unavailable")?;
+type AnchorMonitor = (Option<PhysicalRect<i32, u32>>, Option<tauri::Monitor>);
+
+#[cfg(not(target_os = "macos"))]
+fn popup_anchor_monitor(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+) -> Result<AnchorMonitor, String> {
     let scale = window.scale_factor().map_err(safe_error)?;
     let stored = *app.state::<PopupAnchor>().0.lock();
     let anchor = stored.or_else(|| {
@@ -697,7 +742,7 @@ fn position_popup(app: &AppHandle) -> Result<(), String> {
     let monitor = if let Some(rect) = anchor {
         let center = rect_center(rect);
         #[cfg(target_os = "linux")]
-        let monitor = linux_monitor_at_point(&window, center);
+        let monitor = linux_monitor_at_point(window, center);
         #[cfg(not(target_os = "linux"))]
         let monitor = window
             .monitor_from_point(f64::from(center.x), f64::from(center.y))
@@ -707,6 +752,17 @@ fn position_popup(app: &AppHandle) -> Result<(), String> {
         window.current_monitor().map_err(safe_error)?
     }
     .or(window.primary_monitor().map_err(safe_error)?);
+    Ok((anchor, monitor))
+}
+
+/// Center the popup on its anchor (falling back to the tray icon), opening away from the screen
+/// edge the anchor sits on and staying inside that monitor's work area.
+#[cfg(not(target_os = "macos"))]
+fn position_popup(app: &AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("popup")
+        .ok_or("Popup is unavailable")?;
+    let (anchor, monitor) = popup_anchor_monitor(app, &window)?;
     if let Some(monitor) = monitor {
         let area = popup_work_area(&monitor);
         let outer = window.outer_size().map_err(safe_error)?;
@@ -723,7 +779,7 @@ fn position_popup(app: &AppHandle) -> Result<(), String> {
                 .height
                 .saturating_add(outer.height.saturating_sub(inner.height)),
         );
-        let origin = popup_origin(anchor, area, size);
+        let origin = popup_origin(anchor, *monitor.work_area(), size);
         if window.outer_position().map_err(safe_error)? != origin {
             window.set_position(origin).map_err(safe_error)?;
         }
@@ -965,6 +1021,16 @@ fn diagnose() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn startup_flags_accept_non_unicode_arguments() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let args = [OsString::from_vec(vec![0xff]), OsString::from("--diagnose")];
+        let normalized = super::unicode_gui_arguments(&args).unwrap();
+        assert_eq!(normalized, ["\u{fffd}", "--diagnose"]);
+        assert!(super::unicode_gui_arguments(&[OsString::from("--valid")]).is_none());
+    }
     use super::*;
 
     #[test]
@@ -1048,6 +1114,20 @@ mod tests {
     fn opens_centered_above_a_strip_on_a_bottom_taskbar() {
         let origin = popup_origin(Some(strip()), work_area(), POPUP);
         assert_eq!((origin.x, origin.y), (1363, 219));
+    }
+
+    #[test]
+    fn panel_anchor_uses_the_pointer_edge_and_handles_wayland_without_a_pointer() {
+        let area = rect(100, 20, 800, 600);
+        assert_eq!(
+            panel_anchor(area, panel_pointer(245.0, 618.0, false)).position,
+            PhysicalPosition::new(245, 619)
+        );
+        assert_eq!(
+            panel_anchor(area, panel_pointer(0.0, 0.0, true)).position,
+            PhysicalPosition::new(899, 20)
+        );
+        assert!(panel_pointer(0.0, 0.0, false).is_some());
     }
 
     #[test]
