@@ -1,6 +1,6 @@
 {
   "name": "@minhspark/quota-control",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Install Quota Control, the AI usage limit tracker for the Windows/Linux tray and the macOS menu bar",
   "type": "module",
   "bin": {

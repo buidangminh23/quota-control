@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { download, fetchVerifiedAsset, loadConfig, targetKeys } from './lib.mjs';
+import { fetchMacInstaller, fetchVerifiedAsset, loadConfig, replaceAppImage, targetKeys } from './lib.mjs';
 
 const config = loadConfig();
 const pkg = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'package.json'), 'utf8'));
@@ -29,12 +29,13 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} exited with ${result.status}`);
 }
 
-async function installWithMacScript() {
+async function installWithMacScript(baseUrl) {
+  const { script, version } = await fetchMacInstaller(config, baseUrl);
   const dir = mkdtempSync(path.join(tmpdir(), 'npx-installer-'));
   try {
     const file = path.join(dir, 'install-macos.sh');
-    writeFileSync(file, await download(config.macScript), { mode: 0o755 });
-    run('bash', [file]);
+    writeFileSync(file, script, { mode: 0o755 });
+    run('bash', [file, '--version', version]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -44,8 +45,7 @@ function installAppImage(asset) {
   const binDir = path.join(homedir(), '.local', 'bin');
   mkdirSync(binDir, { recursive: true });
   const target = path.join(binDir, config.appImageName);
-  writeFileSync(target, asset.data);
-  chmodSync(target, 0o755);
+  replaceAppImage(target, asset.data);
   console.log(`Installed ${target}`);
 }
 
@@ -85,7 +85,7 @@ async function main(argv) {
     if (!argv[index + 1]) throw new Error('--download needs a folder');
     return downloadOnly(keys, argv[index + 1], baseUrl);
   }
-  if (process.platform === 'darwin' && config.macScript) return installWithMacScript();
+  if (process.platform === 'darwin' && config.macScript) return installWithMacScript(baseUrl);
   return install(keys, baseUrl);
 }
 

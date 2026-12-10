@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findDownloads, findInstallers, manifest, mergeManifest, mergeSums, missingTargets, pickRun, signedVersion, stageMacos } from "./release.mjs";
+import { appVersion, assemble, findDownloads, findInstallers, manifest, mergeManifest, mergeSums, missingTargets, pickRun, signedVersion, stageMacos, waitForRun } from "./release.mjs";
 
 function signature(trustedComment) {
   const text = ["untrusted comment: signature from tauri secret key", "RUTkeyid", `trusted comment: ${trustedComment}`, "globalsig", ""].join("\n");
@@ -67,6 +68,26 @@ describe("findInstallers", () => {
 });
 
 describe("findDownloads", () => {
+  it("requires and checksums the MSI while keeping NSIS as the Windows updater", () => {
+    const version = appVersion();
+    const out = join(dir, "release");
+    const options = { out, expect: ["nsis"], "notes-file": join(dir, "notes.md") };
+    writeFileSync(options["notes-file"], "Fixed update checks.\n");
+    installer(`Quota Control_${version}_x64-setup.exe`, version);
+    expect(() => assemble(options, [dir])).toThrow(/missing msi/);
+    const msi = `Quota Control_${version}_x64_en-US.msi`;
+    writeFileSync(join(dir, msi), "windows installer");
+    assemble(options, [dir]);
+    const name = msi.replace("Quota Control", "Quota-Control");
+    const sha = createHash("sha256").update("windows installer").digest("hex");
+    expect(readFileSync(join(out, name), "utf8")).toBe("windows installer");
+    expect(readFileSync(join(out, "SHA256SUMS"), "utf8")).toContain(`${sha}  ${name}\n`);
+    const document = JSON.parse(readFileSync(join(out, "latest.json"), "utf8"));
+    expect(document.notes).toBe("Fixed update checks.");
+    expect(Object.keys(document.platforms)).toEqual(["windows-x86_64-nsis", "windows-x86_64"]);
+    expect(document.platforms["windows-x86_64"].url).toMatch(/-setup\.exe$/);
+  });
+
   it("collects this version's disk images without asking for a signature", () => {
     writeFileSync(join(dir, "Quota Control_0.2.0_aarch64.dmg"), "disk image");
     writeFileSync(join(dir, "Quota Control_0.1.0_aarch64.dmg"), "older");
@@ -156,6 +177,21 @@ describe("missingTargets", () => {
 describe("pickRun", () => {
   const head = "a".repeat(40);
   const run = (id, overrides) => ({ databaseId: id, event: "push", headBranch: "v0.1.14", headSha: head, createdAt: "2026-09-26T15:00:00Z", ...overrides });
+
+  it("retries an existing failed run once and waits past stale results for the next attempt", async () => {
+    const failed = run(7, { attempt: 2, status: "completed", conclusion: "failure", jobs: [] });
+    const views = [failed, { ...failed, attempt: 3, status: "queued" }, { ...failed, attempt: 3, conclusion: "success" }];
+    const executed = [];
+    const read = (_command, args) => {
+      const result = args[1] === "list" ? [failed] : views.shift();
+      expect(result).toBeDefined();
+      return { ok: true, stdout: JSON.stringify(result) };
+    };
+    const execute = (command, args) => executed.push([command, ...args]);
+    await waitForRun("owner/repo", failed.headBranch, head, true, { read, execute, pause: async () => {} });
+    expect(executed).toEqual([["gh", "run", "rerun", "7", "-R", "owner/repo"]]);
+    expect(views).toHaveLength(0);
+  });
 
   it("takes the newest run the tag push started at that commit", () => {
     const runs = [run(1), run(3, { createdAt: "2026-09-26T15:30:00Z" }), run(2, { createdAt: "2026-09-26T15:10:00Z" })];

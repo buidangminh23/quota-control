@@ -161,6 +161,12 @@ pnpm tauri dev
 Validate with `cargo test --workspace`, `pnpm test` and `pnpm build`. Build an installer on its target OS with `pnpm tauri build`.
 See [scanner accounting](crates/uc-logscan/README.md) and [pricing provenance](crates/uc-pricing/README.md) for token and cost details.
 
+## Releases
+
+### Signing key
+
+The Release workflow signs updater packages with the private key that matches the public key in `src-tauri/tauri.conf.json`. A repository administrator stores that existing private key in the GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` and its passphrase, if used, in `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
 ## License and credits
 
 [MIT](LICENSE). Based on [OpenUsage](https://github.com/robinebers/openusage) by Robin Ebers; port by Bui Dang Minh.

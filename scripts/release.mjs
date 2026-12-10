@@ -66,8 +66,10 @@ const KINDS = [
     required: "aarch64",
   },
 ];
-/** Downloads that are not updater packages: the macOS disk image people open by hand. */
-const DOWNLOADS = [{ id: "dmg", pattern: /_(aarch64|x64|universal)\.dmg$/ }];
+const DOWNLOADS = [
+  { id: "msi", updater: "nsis", pattern: /_(x64|x86|arm64)(?:_[a-zA-Z0-9-]+)?\.msi$/, required: /_x64(?:_[a-zA-Z0-9-]+)?\.msi$/ },
+  { id: "dmg", updater: "app", pattern: /_(aarch64|x64|universal)\.dmg$/, required: /_(aarch64|universal)\.dmg$/ },
+];
 const PUBLISHED_POLL_ATTEMPTS = 12;
 const PUBLISHED_POLL_DELAY_MS = 5000;
 const SIGNING_SECRET = "TAURI_SIGNING_PRIVATE_KEY";
@@ -252,7 +254,7 @@ function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function assemble(options, bundleDirs) {
+export function assemble(options, bundleDirs) {
   const version = appVersion(options.tag);
   const tag = options.tag ?? `v${version}`;
   if (!options.out) fail("assemble needs --out DIR");
@@ -262,6 +264,9 @@ function assemble(options, bundleDirs) {
   const kinds = new Set(installers.map((installer) => installer.kind));
   const expected = options.expect ?? KINDS.map((kind) => kind.id);
   const missing = expected.filter((id) => !kinds.has(id));
+  for (const kind of DOWNLOADS) {
+    if (expected.includes(kind.updater) && !downloads.some((download) => kind.required.test(download.assetName))) missing.push(kind.id);
+  }
   if (installers.length === 0) fail(`no signed ${version} installers under ${bundleDirs.join(", ")}`);
   if (missing.length > 0 && !options["allow-missing"]) {
     fail(`missing ${missing.join(", ")}: installed apps of that kind could not update from this release (pass --allow-missing for a partial test build)`);
@@ -307,7 +312,7 @@ async function publish(options) {
   if (!listed().some((file) => basename(file) === "latest.json")) fail(`${dir} has no latest.json; run assemble first`);
   const incoming = JSON.parse(readFileSync(join(dir, "latest.json"), "utf8"));
   if (incoming.version !== version) fail(`${dir} holds ${incoming.version}, not ${version}`);
-  const existing = capture("gh", ["release", "view", options.tag, "-R", slug, "--json", "isDraft"]);
+  const existing = capture("gh", ["release", "view", options.tag, "-R", slug, "--json", "isDraft,assets"]);
   if (existing.ok && !JSON.parse(existing.stdout).isDraft) fail(`${options.tag} is already published; bump the version for a new release`);
   if (existing.ok) {
     checkDraftTarget(slug, options.tag);
@@ -315,6 +320,15 @@ async function publish(options) {
   }
   const document = JSON.parse(readFileSync(join(dir, "latest.json"), "utf8"));
   const missing = missingTargets(document);
+  const files = new Set(listed().map((file) => basename(file)));
+  if (existing.ok) {
+    for (const asset of JSON.parse(existing.stdout).assets) files.add(asset.name);
+  }
+  const sums = readFileSync(join(dir, "SHA256SUMS"), "utf8");
+  const checkedFiles = new Set(sums.split(/\r?\n/).map((line) => /^[a-f0-9]{64}  (\S+)$/.exec(line)?.[1]).filter(Boolean));
+  for (const kind of DOWNLOADS) {
+    if (![...files].some((file) => file.startsWith(`${ASSET_PREFIX}_${version}_`) && kind.required.test(file) && checkedFiles.has(file))) missing.push(kind.id);
+  }
   if (missing.length > 0 && options.latest) fail(`latest.json has no ${missing.join(", ")}; ${EVERY_PLATFORM}`);
   if (missing.length > 0) console.log(`The draft has no ${missing.join(", ")} yet; add them before publishing.`);
   if (!existing.ok) {
@@ -431,21 +445,27 @@ function sleep(milliseconds) {
 }
 
 /** Wait for the Release run the tag push started, printing each job as it ends; fail unless it succeeds. */
-async function waitForRun(slug, tag, head) {
+export async function waitForRun(slug, tag, head, retryExisting, { read = capture, execute = run, pause = sleep } = {}) {
   let started = null;
   for (let attempt = 1; attempt <= RUN_APPEAR_ATTEMPTS && !started; attempt += 1) {
-    const list = capture("gh", ["run", "list", "-R", slug, "--workflow", RELEASE_WORKFLOW, "--event", "push", "--limit", "20", "--json", "databaseId,event,headBranch,headSha,createdAt,url"]);
+    const list = read("gh", ["run", "list", "-R", slug, "--workflow", RELEASE_WORKFLOW, "--event", "push", "--commit", head, "--json", "databaseId,event,headBranch,headSha,createdAt,url,status,conclusion,attempt"]);
     started = list.ok ? pickRun(JSON.parse(list.stdout), tag, head) : null;
-    if (!started) await sleep(RUN_APPEAR_DELAY_MS);
+    if (!started) await pause(RUN_APPEAR_DELAY_MS);
   }
   if (!started) fail(`no Release run started for ${tag}; see https://github.com/${slug}/actions`);
+  let expectedAttempt = started.attempt;
+  if (retryExisting && started.status === "completed" && ["failure", "cancelled", "timed_out", "startup_failure"].includes(started.conclusion)) {
+    execute("gh", ["run", "rerun", String(started.databaseId), "-R", slug]);
+    expectedAttempt += 1;
+  }
   console.log(`Waiting for the Release run: ${started.url}`);
   const reported = new Set();
   const deadline = Date.now() + RUN_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const view = capture("gh", ["run", "view", String(started.databaseId), "-R", slug, "--json", "status,conclusion,jobs"]);
-    if (view.ok) {
-      const { status, conclusion, jobs } = JSON.parse(view.stdout);
+    const view = read("gh", ["run", "view", String(started.databaseId), "-R", slug, "--json", "status,conclusion,jobs,attempt"]);
+    const current = view.ok ? JSON.parse(view.stdout) : null;
+    if (current && current.attempt >= expectedAttempt) {
+      const { status, conclusion, jobs } = current;
       for (const job of jobs.filter((job) => job.status === "completed" && !reported.has(job.name))) {
         reported.add(job.name);
         console.log(`  ${job.name}: ${job.conclusion}`);
@@ -455,7 +475,7 @@ async function waitForRun(slug, tag, head) {
         return;
       }
     }
-    await sleep(RUN_POLL_DELAY_MS);
+    await pause(RUN_POLL_DELAY_MS);
   }
   fail(`the Release run is still going after ${RUN_TIMEOUT_MS / 60_000} minutes: ${started.url}`);
 }
@@ -487,7 +507,7 @@ async function ship(options) {
     else run("gh", ["release", "create", tag, "-R", slug, "--draft", "--title", `${PRODUCT} ${version}`, "--notes-file", notes, "--target", head]);
   }
   if (!tagged) run("git", ["push", "origin", `${head}:refs/tags/${tag}`]);
-  await waitForRun(slug, tag, head);
+  await waitForRun(slug, tag, head, Boolean(tagged));
   await verifyPublished(slug, version);
 }
 
@@ -560,9 +580,9 @@ async function local(options) {
     env.TAURI_SIGNING_PRIVATE_KEY = readFileSync(DEFAULT_KEY, "utf8").trim();
   }
   const target = targetDir();
-  const bundles = [join(target, "release", "bundle", "nsis")];
-  rmSync(bundles[0], { recursive: true, force: true });
-  run("pnpm", ["tauri", "build", "--ci", "--bundles", "nsis", "--config", UPDATER_CONFIG], { env });
+  const bundles = ["nsis", "msi"].map((kind) => join(target, "release", "bundle", kind));
+  for (const folder of bundles) rmSync(folder, { recursive: true, force: true });
+  run("pnpm", ["tauri", "build", "--ci", "--bundles", "nsis,msi", "--config", UPDATER_CONFIG], { env });
   if (!options["skip-linux"]) bundles.push(buildLinux(env, options.distro ?? process.env.QUOTA_CONTROL_WSL_DISTRO, target));
   const tag = `v${version}`;
   const expect = options["skip-linux"] ? ["nsis"] : ["nsis", "deb", "appimage"];

@@ -58,9 +58,12 @@ remove_cli_link() {
 
 remove_login_item() {
   if [ -f "$LOGIN_ITEM" ] && grep -q "/$APP_NAME/Contents/MacOS/" "$LOGIN_ITEM"; then
-    launchctl bootout "gui/$(id -u)" "$LOGIN_ITEM" >/dev/null 2>&1 || true
-    rm -f "$LOGIN_ITEM"
+    if launchctl bootout "gui/$(id -u)" "$LOGIN_ITEM" >/dev/null 2>&1 && rm -f "$LOGIN_ITEM"; then
+      return
+    fi
+    rm -f "$LOGIN_ITEM" || true
   fi
+  say "If Quota Control is listed in System Settings > General > Login Items, remove it there."
 }
 
 uninstall() {
@@ -82,8 +85,10 @@ main() {
   local version="" target_dir="" launch=1 remove=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --version) version="${2:-}"; shift 2 ;;
-      --dir) target_dir="${2:-}"; shift 2 ;;
+      --version|--dir)
+        [[ -n "${2:-}" && "$2" != --* ]] || die "$1 requires a value (see --help)"
+        if [ "$1" = --version ]; then version="$2"; else target_dir="$2"; fi
+        shift 2 ;;
       --no-launch) launch=0; shift ;;
       --uninstall) remove=1; shift ;;
       -h|--help) say "usage: install-macos.sh [--version X.Y.Z] [--dir FOLDER] [--no-launch] [--uninstall]"; exit 0 ;;
@@ -132,7 +137,7 @@ main() {
   curl -fL --progress-bar "$base/$archive" -o "$work/$archive" || die "release v$version has no $archive"
   curl -fsSL "$base/SHA256SUMS" -o "$work/SHA256SUMS" || die "release v$version has no SHA256SUMS"
   local expected actual
-  expected="$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' "$work/SHA256SUMS")"
+  expected="$(awk -v name="$archive" '{ sub(/\r$/, "") } $2 == name || $2 == "*" name { print $1 }' "$work/SHA256SUMS")"
   [ -n "$expected" ] || die "SHA256SUMS does not list $archive"
   actual="$(shasum -a 256 "$work/$archive" | awk '{ print $1 }')"
   [ "$expected" = "$actual" ] || die "checksum mismatch for $archive; nothing was installed"

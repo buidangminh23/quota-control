@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, fchmodSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -50,6 +50,32 @@ export async function download(url, fetchImpl = globalThis.fetch) {
   const response = await fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(300_000) });
   if (!response.ok) throw new Error(`Download failed (${response.status}) for ${url}`);
   return Buffer.from(await response.arrayBuffer());
+}
+
+export function replaceAppImage(target, data) {
+  const temp = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.tmp`);
+  const fd = openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, data);
+      fchmodSync(fd, 0o755);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, target);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+export async function fetchMacInstaller(config, baseUrl, fetchImpl) {
+  const manifest = JSON.parse((await download(`${baseUrl}/latest.json`, fetchImpl)).toString('utf8'));
+  const version = manifest.version;
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error('The release manifest has an invalid version');
+  }
+  const script = await download(config.macScript.replace('{tag}', `v${version}`), fetchImpl);
+  return { script, version };
 }
 
 export async function fetchVerifiedAsset(config, keys, { baseUrl = config.baseUrl, fetchImpl } = {}) {

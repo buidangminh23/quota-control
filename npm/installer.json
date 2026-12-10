@@ -3,7 +3,7 @@
   "releasesPage": "https://github.com/buidangminh23/quota-control/releases/latest",
   "baseUrl": "https://github.com/buidangminh23/quota-control/releases/latest/download",
   "checksums": "SHA256SUMS",
-  "macScript": "https://raw.githubusercontent.com/buidangminh23/quota-control/main/scripts/install-macos.sh",
+  "macScript": "https://raw.githubusercontent.com/buidangminh23/quota-control/{tag}/scripts/install-macos.sh",
   "appImageName": "quota-control.AppImage",
   "assets": {
     "win32-x64": "^Quota-Control_[0-9][^_]*_x64-setup[.]exe$",
