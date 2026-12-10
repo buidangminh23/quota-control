@@ -159,6 +159,8 @@ struct Checkpoint {
     complete: bool,
 }
 
+type WrittenKeys = Vec<(String, String, String)>;
+
 struct ImportPass<'a, F> {
     report: ImportReport,
     callback: &'a mut F,
@@ -166,7 +168,7 @@ struct ImportPass<'a, F> {
     /// The complete checkpoints saved before this pass, by log path.
     seen: std::collections::HashMap<String, Seen>,
     /// The events this pass wrote: source, key and working folder.
-    written: Vec<(String, String, String)>,
+    written: Option<WrittenKeys>,
 }
 
 impl UsageLedger {
@@ -348,7 +350,7 @@ impl UsageLedger {
                 callback: &mut callback,
                 last_notification: Instant::now(),
                 seen: std::collections::HashMap::new(),
-                written: Vec::new(),
+                written: self.incremental_writes()?,
             };
             for scanner in scanners {
                 pass.seen = self.complete_checkpoints(scanner.source)?;
@@ -360,7 +362,10 @@ impl UsageLedger {
                     self.walk(root, 0, scanner, &mut pass)?;
                 }
             }
-            self.refresh_derivations(&pass.written)?;
+            self.refresh_derivations(
+                pass.written.as_deref().unwrap_or_default(),
+                pass.report.events_written > 0,
+            )?;
             self.connection()?.execute(
                 "INSERT INTO ledger_metadata(key,value) VALUES('updatedAt',?1)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -396,10 +401,22 @@ impl UsageLedger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    fn incremental_writes(&self) -> Result<Option<WrittenKeys>> {
+        let folders = self
+            .folders
+            .lock()
+            .map_err(|_| anyhow::anyhow!("The usage folder cache failed"))?;
+        Ok(folders.as_ref().map(|_| Vec::new()))
+    }
+
     /// Price the events and file them under their project. After a pricing change every event is
     /// gone over; after an import only the events it wrote, unless one of them was made in a
     /// folder no earlier event was, which can change the project of earlier events.
-    fn refresh_derivations(&self, written: &[(String, String, String)]) -> Result<()> {
+    fn refresh_derivations(
+        &self,
+        written: &[(String, String, String)],
+        changed: bool,
+    ) -> Result<()> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let version = format!("{}:{DERIVATION_VERSION}", uc_pricing::PRICING_VERSION);
@@ -411,7 +428,7 @@ impl UsageLedger {
             )
             .optional()?;
         let reprice = saved.as_deref() != Some(&version);
-        if !reprice && written.is_empty() {
+        if !reprice && !changed {
             return Ok(());
         }
         let mut folders = self
@@ -678,8 +695,10 @@ impl UsageLedger {
                     serde_json::to_string(&details)?,
                     DERIVATION_VERSION
                 ])?;
-                if changed > 0 {
-                    pass.written.push((
+                if changed > 0
+                    && let Some(keys) = &mut pass.written
+                {
+                    keys.push((
                         source_name(scanner.source).to_string(),
                         event.key.clone(),
                         details.cwd.clone(),
@@ -863,4 +882,18 @@ fn bounded_line(
         }
     }
     Ok((line, consumed, false, oversized))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_import_does_not_allocate_a_per_event_key_list() {
+        let root = tempfile::tempdir().unwrap();
+        let ledger = UsageLedger::open(root.path().join("ledger.db")).unwrap();
+        assert!(ledger.incremental_writes().unwrap().is_none());
+        ledger.import(&[], |_| {}).unwrap();
+        assert_eq!(ledger.incremental_writes().unwrap(), Some(Vec::new()));
+    }
 }

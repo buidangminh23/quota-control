@@ -87,7 +87,11 @@ pub(crate) fn parse_file(
         }
         match read_line(&mut reader, options.max_line_bytes, remaining)? {
             Some((prefix, true)) => {
-                if source != LogSource::Codex || !is_compaction_header(&prefix) {
+                let could_contain_usage = match source {
+                    LogSource::Claude => is_assistant_header(&prefix),
+                    LogSource::Codex => !is_compaction_header(&prefix),
+                };
+                if could_contain_usage {
                     result.skipped_lines += 1;
                 }
             }
@@ -132,6 +136,18 @@ pub(crate) fn parse_file(
         result.stable = false;
     }
     Ok(result)
+}
+
+fn is_assistant_header(prefix: &[u8]) -> bool {
+    static TYPE: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r#""type"\s*:\s*"assistant""#).unwrap()
+    });
+    TYPE.find_iter(prefix).any(|field| {
+        let mut header = prefix[..field.end()].to_vec();
+        header.push(b'}');
+        serde_json::from_slice::<serde_json::Value>(&header)
+            .is_ok_and(|value| value["type"] == "assistant")
+    })
 }
 
 fn is_compaction_header(prefix: &[u8]) -> bool {

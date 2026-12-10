@@ -177,7 +177,7 @@ fn truncated_tail_and_oversized_lines_are_bounded_and_reported() {
     scan.options.max_line_bytes = 1000;
     let result = scan.scan(now());
     assert_eq!(result.records, 1);
-    assert_eq!(result.skipped_lines, 2);
+    assert_eq!(result.skipped_lines, 1);
     assert!(!result.warnings.is_empty());
     scan.options.max_bytes = 10;
     let limited = LogScanner::new(scan.source, scan.options.clone()).scan(now());
@@ -544,6 +544,29 @@ fn oversized_codex_compaction_does_not_claim_lost_usage() {
     assert_eq!(report.skipped_lines, 0);
     assert!(!report.incomplete);
     assert!(report.warnings.is_empty());
+}
+
+#[test]
+fn oversized_claude_records_warn_only_for_top_level_assistant_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    for (header, expected) in [
+        (
+            r#"{"type":"user","message":{"type":"assistant","text":""#,
+            0,
+        ),
+        (r#"{"type":"progress","data":""#, 0),
+        (
+            r#"{"timestamp":"2026-09-25", "type" : "assistant","text":""#,
+            1,
+        ),
+    ] {
+        fs::write(&path, format!("{header}{}\"}}\n", "x".repeat(20_000))).unwrap();
+        let mut scanner = scanner(LogSource::Claude, dir.path());
+        scanner.options.max_line_bytes = 1000;
+        assert_eq!(scanner.scan(now()).skipped_lines, expected);
+        assert_eq!(scanner.scan(now()).skipped_lines, expected);
+    }
 }
 
 #[test]
