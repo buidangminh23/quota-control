@@ -12,9 +12,24 @@ function respondWith(body: unknown, status = 200) {
 afterEach(() => {
   vi.unstubAllGlobals();
   window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 
 describe("HttpBackend", () => {
+  it("authenticates reads and writes across a popup reload and removes the token from the address", async () => {
+    const token = "aabbccdd".repeat(4);
+    window.history.replaceState(null, "", "#token=" + token);
+    const requests = respondWith({});
+    await new HttpBackend(base).engineState();
+    expect(window.location.hash).toBe("");
+    await new HttpBackend(base).redeemLimitReset("codex@a");
+    for (const call of requests.mock.calls) {
+      const [, init] = call as unknown as [URL, RequestInit];
+      expect(new Headers(init.headers).get("x-quota-control-token")).toBe(token);
+      expect(init.redirect).toBe("error");
+    }
+    expect(requests).toHaveBeenCalledTimes(2);
+  });
   it("is chosen only for the page the app serves under /web/", () => {
     expect(isWebPopup({ pathname: "/quota/web/" } as Location)).toBe(true);
     expect(isWebPopup({ pathname: "/web/index.html" } as Location)).toBe(true);

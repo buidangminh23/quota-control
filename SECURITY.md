@@ -83,9 +83,23 @@ Out of scope:
 
 ## Known limitations
 
-- The local HTTP API on `http://127.0.0.1:6736` allows any origin (CORS `*`), as OpenUsage does, so
-  any program or web page on this computer can read your limits, usage, plans and card names while
-  the app runs. Card names can include an account's email address. The API never returns tokens.
+- The HTTP listener binds to `127.0.0.1:6736`. The OpenUsage routes `/v1/limits` and
+  `/v1/usage`, including their single-provider variants, allow cross-origin GET and preflight
+  requests. Local programs and web pages can read usage, limits, plans and card names through
+  them. Card names may include an email address.
+- The browser popup under `/web/` and the private `/v1/app/*` routes require a Host of
+  `127.0.0.1:6736` or `localhost:6736`. An Origin header, when present, must be one of those
+  HTTP origins. Popup assets contain no credential. Every private API request requires the
+  `X-Quota-Control-Token` header, and POST actions also require `X-Quota-Control: write`.
+  These routes expose account metadata, settings, usage reports and pending login details
+  and support account changes and sign-in actions.
+- While the app is running, `usagectl --web-url` checks access and prints a private popup
+  link for the current user. Open it in a trusted browser. The browser takes the token from
+  the URL fragment, clears the fragment and keeps the token in tab session storage.
+  Anyone with the link can use the private API on this machine until the listener restarts.
+  The app rotates the token at startup and saves it in its account store with per-user DPAPI
+  on Windows and owner-only filesystem permissions on Unix. Ordinary `usagectl` limit
+  reads still work offline through the shared provider cache.
 - The Windows setup is not code-signed, so SmartScreen warns the first time it runs. Check a
   downloaded setup against `SHA256SUMS` on its release page; updates installed from inside the app
   are verified by their minisign signature.

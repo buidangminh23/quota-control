@@ -1,4 +1,5 @@
 mod keys;
+mod local_api;
 mod protection;
 mod storage;
 

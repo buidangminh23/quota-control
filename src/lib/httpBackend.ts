@@ -33,6 +33,19 @@ const LEDGER_POLL_MS = 60_000;
 const FEED_POLL_MS = 5 * 60_000;
 const STORAGE_PREFIX = "quota-control-web:";
 
+function popupToken(): string {
+  const url = new URL(window.location.href);
+  const supplied = new URLSearchParams(url.hash.slice(1)).get("token");
+  const key = STORAGE_PREFIX + "session-token";
+  if (supplied !== null && /^[a-f0-9]{32}$/.test(supplied)) {
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+    window.sessionStorage.setItem(key, supplied);
+    return supplied;
+  }
+  return window.sessionStorage.getItem(key) ?? "";
+}
+
 function readStorage(name: DocumentName): string | null {
   try {
     return window.localStorage.getItem(STORAGE_PREFIX + name);
@@ -55,17 +68,19 @@ export function isWebPopup(location: Location): boolean {
 
 export class HttpBackend implements Backend {
   private readonly base: URL;
+  private readonly token: string;
   private readonly loginPages = new Map<string, string>();
   readonly remote = true;
 
-  constructor(base = new URL("../v1/app/", document.baseURI)) {
+  constructor(base = new URL("../v1/app/", document.baseURI), token = popupToken()) {
     this.base = base;
+    this.token = token;
   }
 
   private async call<T>(command: string, args?: unknown): Promise<T> {
     const url = new URL(command, this.base);
     if (args !== undefined) url.searchParams.set("q", JSON.stringify(args));
-    const response = await fetch(url, { cache: "no-store" });
+    const response = await fetch(url, { cache: "no-store", redirect: "error", headers: { "x-quota-control-token": this.token } });
     if (!response.ok) throw new Error(`Quota Control trả lỗi ${response.status}`);
     return (await response.json()) as T;
   }
@@ -74,7 +89,8 @@ export class HttpBackend implements Backend {
     const response = await fetch(new URL(command, this.base), {
       method: "POST",
       cache: "no-store",
-      headers: ACTION_HEADER,
+      redirect: "error",
+      headers: { ...ACTION_HEADER, "x-quota-control-token": this.token },
       body: JSON.stringify(args),
     });
     const body = (await response.json().catch(() => null)) as { error?: string } | null;

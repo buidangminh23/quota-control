@@ -51,7 +51,54 @@ pub enum AppRequest {
 pub const ACTION_HEADER: &str = "x-quota-control";
 pub const ACTION_HEADER_VALUE: &str = "write";
 pub const ACTION_BODY_LIMIT: usize = 64 * 1024;
-const SAME_ORIGINS: [&str; 2] = ["http://127.0.0.1:6736", "http://localhost:6736"];
+pub(crate) const TOKEN_HEADER: &str = "x-quota-control-token";
+
+fn headers<'a>(head: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    head.split("\r\n").skip(1).filter_map(move |line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+pub(crate) fn request_access(
+    method: &str,
+    path: &str,
+    head: &str,
+    port: u16,
+    token: Option<&str>,
+) -> Result<bool, Response> {
+    let path = path.split('?').next().unwrap_or_default();
+    let segments: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let app = matches!(segments.as_slice(), ["v1", "app", ..]);
+    if !app && !matches!(segments.as_slice(), ["web", ..]) {
+        return Ok(matches!(method, "GET" | "OPTIONS")
+            && matches!(
+                segments.as_slice(),
+                ["v1", "limits" | "usage"] | ["v1", "limits" | "usage", _]
+            ));
+    }
+    let Some(token) = token else {
+        return Err(Response::error(404, "not_found"));
+    };
+    let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    let mut host = headers(head, "host");
+    let mut origin = headers(head, "origin");
+    if !host
+        .next()
+        .is_some_and(|value| hosts.iter().any(|h| h.eq_ignore_ascii_case(value)))
+        || host.next().is_some()
+        || origin
+            .next()
+            .is_some_and(|value| !hosts.iter().any(|h| value == format!("http://{h}")))
+        || origin.next().is_some()
+    {
+        return Err(Response::error(403, "forbidden"));
+    }
+    if app && !headers(head, TOKEN_HEADER).eq([token]) {
+        return Err(Response::error(401, "unauthorized"));
+    }
+    Ok(false)
+}
 
 fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.split("\r\n").skip(1).find_map(|line| {
@@ -77,9 +124,6 @@ pub fn action_request(
         return None;
     };
     if header(head, ACTION_HEADER) != Some(ACTION_HEADER_VALUE) {
-        return Some(Err(Response::error(403, "forbidden")));
-    }
-    if header(head, "origin").is_some_and(|origin| !SAME_ORIGINS.contains(&origin)) {
         return Some(Err(Response::error(403, "forbidden")));
     }
     let length = header(head, "content-length")
@@ -289,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn actions_need_the_write_header_and_no_foreign_origin() {
+    fn actions_need_the_write_header() {
         let head = |extra: &str| {
             format!(
                 "POST /v1/app/remove_account HTTP/1.1\r\nHost: x\r\n{extra}Content-Length: 12\r\n"
@@ -311,11 +355,7 @@ mod tests {
             ),
             Some(Ok(("remove_account".into(), 12)))
         );
-        for extra in [
-            "",
-            "X-Quota-Control: read\r\n",
-            "X-Quota-Control: write\r\nOrigin: https://evil.example\r\n",
-        ] {
+        for extra in ["", "X-Quota-Control: read\r\n"] {
             let refused = action_request("POST", "/v1/app/remove_account", &head(extra))
                 .unwrap()
                 .unwrap_err();

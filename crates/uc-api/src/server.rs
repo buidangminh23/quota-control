@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
-use crate::router::{AppRequest, Response, action_request, app_request, respond};
+use crate::router::{AppRequest, Response, action_request, app_request, request_access, respond};
 use crate::state::ApiState;
 
 pub const PORT: u16 = 6736;
@@ -41,6 +41,29 @@ pub async fn serve_with<F>(listener: TcpListener, state: F, app: Option<AppHandl
 where
     F: Fn() -> ApiState + Send + Sync + 'static,
 {
+    let protected =
+        app.and_then(
+            |app| match uc_accounts::AccountStore::default_store().rotate_api_token() {
+                Ok(token) => Some((app, Arc::<str>::from(token))),
+                Err(error) => {
+                    tracing::warn!(target: "local_api", "private API unavailable: {error}");
+                    None
+                }
+            },
+        );
+    serve_authenticated(listener, state, protected).await;
+}
+
+async fn serve_authenticated<F>(
+    listener: TcpListener,
+    state: F,
+    protected: Option<(AppHandler, Arc<str>)>,
+) where
+    F: Fn() -> ApiState + Send + Sync + 'static,
+{
+    let Ok(address) = listener.local_addr() else {
+        return;
+    };
     let state = Arc::new(state);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
@@ -53,11 +76,11 @@ where
             }
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
-            tokio::spawn(async move { send(&mut stream, &Response::busy()).await });
+            tokio::spawn(async move { send(&mut stream, &Response::busy(), false).await });
             continue;
         };
         let state = state.clone();
-        let app = app.clone();
+        let protected = protected.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let Ok(Some((head, rest))) =
@@ -66,7 +89,21 @@ where
                 return;
             };
             let (method, path) = parse_request_line(&head);
-            tracing::debug!(target: "local_api", "{method} {path}");
+            tracing::debug!(target: "local_api", "{method} {}", path.split('?').next().unwrap_or_default());
+            let cors = match request_access(
+                &method,
+                &path,
+                &head,
+                address.port(),
+                protected.as_ref().map(|(_, token)| token.as_ref()),
+            ) {
+                Ok(cors) => cors,
+                Err(response) => {
+                    send(&mut stream, &response, false).await;
+                    return;
+                }
+            };
+            let app = protected.map(|(handler, _)| handler);
             if let Some(action) = action_request(&method, &path, &head) {
                 let response = match (action, app) {
                     (Err(refused), _) => refused,
@@ -85,7 +122,7 @@ where
                         }
                     }
                 };
-                send(&mut stream, &response).await;
+                send(&mut stream, &response, cors).await;
                 return;
             }
             let response = match (app_request(&method, &path), app) {
@@ -94,7 +131,7 @@ where
                     .unwrap_or_else(|| Response::error(404, "not_found")),
                 _ => respond(&method, &path, &state()),
             };
-            send(&mut stream, &response).await;
+            send(&mut stream, &response, cors).await;
         });
     }
 }
@@ -142,20 +179,27 @@ pub(crate) fn parse_request_line(head: &str) -> (String, String) {
     (method, path)
 }
 
-async fn send(stream: &mut TcpStream, response: &Response) {
+async fn send(stream: &mut TcpStream, response: &Response, cors: bool) {
     let reason = match response.status {
         204 => "No Content",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         413 => "Payload Too Large",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        422 => "Unprocessable Content",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "OK",
     };
+    let access = if cors {
+        "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"
+    } else {
+        "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n"
+    };
     let mut bytes = format!(
-        "HTTP/1.1 {} {reason}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n",
+        "HTTP/1.1 {} {reason}\r\n{access}Connection: close\r\n",
         response.status
     )
     .into_bytes();
@@ -240,6 +284,9 @@ mod tests {
                     AppRequest::Action { name, body } if name == "echo" => {
                         Some(Response::ok(body.into_bytes()))
                     }
+                    AppRequest::Command { name, .. } if name == "invalid" => {
+                        Some(Response::error(422, "invalid"))
+                    }
                     AppRequest::Asset(path) if path == "index.html" => Some(Response::file(
                         b"<html></html>".to_vec(),
                         "text/html".into(),
@@ -248,39 +295,100 @@ mod tests {
                 }
             })
         });
-        tokio::spawn(serve_with(listener, empty_state, Some(handler)));
+        tokio::spawn(serve_authenticated(
+            listener,
+            empty_state,
+            Some((handler, Arc::from("fixture"))),
+        ));
+        let host = format!("Host: {address}\r\n");
+        let token = "x-quota-control-token: fixture\r\n";
+        let request = |method: &str, path: &str, headers: &str, body: &str| {
+            format!("{method} {path} HTTP/1.1\r\n{headers}\r\n{body}")
+        };
+        let authed = format!("{host}{token}Origin: http://{address}\r\n");
         let echo = exchange(
             address,
-            b"GET /v1/app/echo?q=%7B%7D HTTP/1.1\r\nHost: x\r\n\r\n",
+            request("GET", "/v1/app/echo?q=%7B%7D", &authed, "").as_bytes(),
         )
         .await;
-        assert!(echo.starts_with("HTTP/1.1 200 OK\r\n"), "{echo}");
-        assert!(echo.ends_with("\r\n\r\n{}"), "{echo}");
-        let page = exchange(address, b"GET /web/ HTTP/1.1\r\nHost: x\r\n\r\n").await;
-        assert!(page.contains("Content-Type: text/html\r\n"), "{page}");
-        assert!(page.ends_with("<html></html>"), "{page}");
+        assert!(echo.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(echo.ends_with("\r\n\r\n{}"));
+        assert!(!echo.contains("Access-Control-Allow-Origin"));
+        let page = exchange(address, request("GET", "/web/", &host, "").as_bytes()).await;
+        assert!(page.contains("Content-Type: text/html\r\n"));
+        assert!(page.ends_with("<html></html>"));
+        assert!(!page.contains("Access-Control-Allow-Origin"));
+        assert!(!page.contains("fixture"));
         let action = exchange(
             address,
-            b"POST /v1/app/echo HTTP/1.1\r\nX-Quota-Control: write\r\nContent-Length: 9\r\n\r\n{\"a\":\"b\"}",
+            request(
+                "POST",
+                "/v1/app/echo",
+                &format!("{authed}X-Quota-Control: write\r\nContent-Length: 2\r\n"),
+                "{}",
+            )
+            .as_bytes(),
         )
         .await;
-        assert!(action.ends_with("\r\n\r\n{\"a\":\"b\"}"), "{action}");
-        let refused = exchange(
-            address,
-            b"POST /v1/app/echo HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
-        )
-        .await;
-        assert!(
-            refused.starts_with("HTTP/1.1 403 Forbidden\r\n"),
-            "{refused}"
-        );
-        let missing = exchange(address, b"GET /v1/app/nope HTTP/1.1\r\nHost: x\r\n\r\n").await;
-        assert!(
-            missing.starts_with("HTTP/1.1 404 Not Found\r\n"),
-            "{missing}"
-        );
+        assert!(action.ends_with("\r\n\r\n{}"));
+        for (method, path, headers, status) in [
+            ("POST", "/v1/app/echo", authed.clone(), "403 Forbidden"),
+            ("GET", "/v1/app/echo", host.clone(), "401 Unauthorized"),
+            (
+                "POST",
+                "/v1/app/echo",
+                format!("{host}X-Quota-Control: write\r\n"),
+                "401 Unauthorized",
+            ),
+            (
+                "OPTIONS",
+                "/v1/app/echo",
+                format!("{host}x-quota-control-token: wrong\r\n"),
+                "401 Unauthorized",
+            ),
+            (
+                "GET",
+                "/web/",
+                format!("{host}Origin: null\r\n"),
+                "403 Forbidden",
+            ),
+            (
+                "GET",
+                "//v1//app/echo",
+                format!("{authed}Origin: null\r\n"),
+                "403 Forbidden",
+            ),
+            (
+                "GET",
+                "/web/",
+                format!("{host}Host: localhost:1\r\n"),
+                "403 Forbidden",
+            ),
+            (
+                "GET",
+                "/v1/app/echo",
+                format!("Host: loopback.example:{}\r\n{token}", address.port()),
+                "403 Forbidden",
+            ),
+            (
+                "GET",
+                "/v1/app/echo",
+                format!("Host: localhost:1\r\n{token}"),
+                "403 Forbidden",
+            ),
+            ("GET", "/v1/app/invalid", authed.clone(), "422 Unprocessable Content"),
+            ("GET", "/v1/app/nope", authed, "404 Not Found"),
+        ] {
+            let reply = exchange(address, request(method, path, &headers, "").as_bytes()).await;
+            assert!(
+                reply.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+                "{method} {path}: {reply}"
+            );
+            assert!(!reply.contains("Access-Control-Allow-Origin"));
+        }
         let limits = exchange(address, b"GET /v1/limits HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(limits.starts_with("HTTP/1.1 200 OK\r\n"), "{limits}");
+        assert!(limits.contains("Access-Control-Allow-Origin: *"));
         let without = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let plain = without.local_addr().unwrap();
         tokio::spawn(serve(without, empty_state));

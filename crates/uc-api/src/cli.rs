@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -28,6 +29,7 @@ A provider is an exact card id (codex@1a2b...) or a family (claude, codex) namin
 
 Options:
   --force      Refresh even when the shared cache is still fresh
+  --web-url    Print a private link to the running app's browser popup
   --sync-export  Export portable preferences, account metadata and confirmed billing
   --sync-import  Merge a portable state document from standard input
   -v, --version
@@ -204,6 +206,18 @@ fn ascii_json(body: &[u8]) -> Vec<u8> {
 /// The whole command: parse, read, print. Returns the process exit code.
 pub fn main<I: IntoIterator<Item = String>>(arguments: I) -> i32 {
     let arguments: Vec<_> = arguments.into_iter().collect();
+    if arguments == ["--web-url"] {
+        return match popup_link(&AccountStore::default_store(), crate::server::PORT) {
+            Ok(url) => {
+                println!("{url}");
+                0
+            }
+            Err(error) => {
+                eprintln!("{NAME}: {error}. Start Quota Control to create a popup link.");
+                4
+            }
+        };
+    }
     if arguments
         .iter()
         .any(|argument| argument.starts_with("--sync-"))
@@ -259,6 +273,31 @@ pub fn main<I: IntoIterator<Item = String>>(arguments: I) -> i32 {
     }
     eprint!("{}", output.stderr);
     output.code
+}
+
+fn popup_link(store: &AccountStore, port: u16) -> Result<String, String> {
+    let token = store.api_token().map_err(|error| error.to_string())?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let timeout = std::time::Duration::from_secs(2);
+    let check = || -> std::io::Result<bool> {
+        let mut stream = TcpStream::connect_timeout(&address, timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        write!(
+            stream,
+            "GET /v1/app/app_info HTTP/1.1\r\nHost: {address}\r\n{}: {token}\r\nConnection: close\r\n\r\n",
+            crate::router::TOKEN_HEADER
+        )?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        let mut response = Vec::new();
+        stream.take(8192).read_to_end(&mut response)?;
+        Ok(response.starts_with(b"HTTP/1.1 200 "))
+    };
+    if check().map_err(|error| error.to_string())? {
+        Ok(format!("http://{address}/web/#token={token}"))
+    } else {
+        Err("The running app did not accept this user's popup token".into())
+    }
 }
 
 fn sync_command(arguments: &[String]) -> i32 {
@@ -319,6 +358,37 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn popup_link_requires_the_running_app_to_accept_the_users_token() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(directory.path().join("accounts"));
+        let token = store.rotate_api_token().unwrap();
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for status in ["200 OK", "401 Unauthorized"] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut input = std::io::BufReader::new(&stream);
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert_ne!(
+                            std::io::BufRead::read_line(&mut input, &mut headers).unwrap(),
+                            0
+                        );
+                    }
+                    assert!(headers.contains(&format!("\r\nx-quota-control-token: {token}\r\n")));
+                    write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").unwrap();
+                }
+            });
+            assert_eq!(
+                popup_link(&store, port).unwrap(),
+                format!("http://127.0.0.1:{port}/web/#token={token}")
+            );
+            assert!(popup_link(&store, port).is_err());
+        });
+    }
 
     struct Fake {
         provider: Provider,
