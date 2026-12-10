@@ -289,7 +289,7 @@ export function resetAllCustomization(): void {
   persistLayout(previous);
   const ids = get().catalog.map((entry) => entry.provider.id);
   set({ enabledProviders: ids });
-  void backend().setEnabledProviders(ids).catch(logFailure("Enabling providers"));
+  persistEnabledProviders(ids);
 }
 
 export function resetAllSettings(): void {
@@ -317,6 +317,11 @@ function setProvidersEnabled(providerIds: readonly string[], enabled: boolean): 
   }
   const ids = all.filter((id) => current.has(id));
   set({ enabledProviders: ids });
+  persistEnabledProviders(ids);
+}
+
+function persistEnabledProviders(ids: string[]): void {
+  enabledReloadGeneration += 1;
   settingsWrites = settingsWrites.then(() => backend().setEnabledProviders(ids)).catch(logFailure("Enabling providers"));
 }
 
@@ -413,6 +418,9 @@ export function acknowledgeUpdate(): void {
   void backend().acknowledgeUpdate?.().catch(logFailure("Acknowledging the update"));
 }
 
+let serviceReloadGeneration = 0;
+let chatReloadGeneration = 0;
+let enabledReloadGeneration = 0;
 let accountReloadGeneration = 0;
 
 export async function reloadAccounts(): Promise<void> {
@@ -427,8 +435,10 @@ export async function reloadAccounts(): Promise<void> {
 }
 
 export async function reloadServices(): Promise<void> {
+  const generation = ++serviceReloadGeneration;
   try {
-    set({ services: await backend().listServices() });
+    const services = await backend().listServices();
+    if (generation === serviceReloadGeneration) set({ services });
   } catch (error) {
     logFailure("Listing services")(error);
   }
@@ -548,16 +558,21 @@ function applyLoginResult(result: AccountLoginResult): void {
 }
 
 export async function reloadChats(): Promise<void> {
+  const generation = ++chatReloadGeneration;
   try {
-    set({ chats: await backend().listChatSessions() });
+    const chats = await backend().listChatSessions();
+    if (generation === chatReloadGeneration) set({ chats });
   } catch (error) {
     logFailure("Listing chat sessions")(error);
   }
 }
 
-async function reloadEnabledProviders(): Promise<void> {
+export async function reloadEnabledProviders(): Promise<void> {
+  const generation = ++enabledReloadGeneration;
   try {
-    set({ enabledProviders: enabledProvidersOf(await backend().loadDocument<unknown>("settings")) });
+    await settingsWrites;
+    const enabledProviders = enabledProvidersOf(await backend().loadDocument<unknown>("settings"));
+    if (generation === enabledReloadGeneration) set({ enabledProviders });
   } catch (error) {
     logFailure("Reading provider selection")(error);
   }

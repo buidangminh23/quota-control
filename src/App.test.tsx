@@ -276,6 +276,20 @@ describe("popup", () => {
     expect(useApp.getState().tabMotion).toBe("forward");
   });
 
+  it("opens provider and metric menus from the keyboard", async () => {
+    await renderApp();
+    const region = screen.getByRole("region", { name: "Claude · Công ty" });
+    const header = region.querySelector("header")!;
+    expect(header.tabIndex).toBe(0);
+    fireEvent.keyDown(header, { key: "ContextMenu" });
+    expect(screen.getByRole("menuitem", { name: "Làm mới Claude · Công ty" })).toBeInTheDocument();
+    act(() => closeMenu());
+    const row = region.querySelector<HTMLElement>(".uc-row-host")!;
+    expect(row.tabIndex).toBe(0);
+    fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+    expect(screen.getByRole("menuitem", { name: "Ẩn" })).toBeInTheDocument();
+  });
+
   it("offers only a refresh on a token source, since hiding it would empty the Token tab", async () => {
     await renderApp();
     fireEvent.click(screen.getByRole("tab", { name: "Token" }));

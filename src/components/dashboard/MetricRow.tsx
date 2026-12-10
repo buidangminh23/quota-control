@@ -169,6 +169,7 @@ function UnboundedRow({ data, now, condensedTop, interactive }: { data: WidgetDa
       </span>
       <HoverPopover
         enabled={hasDetail}
+        label={data.title}
         width={DETAIL_WIDTH}
         className="uc-row-value-slot"
         panel={() =>

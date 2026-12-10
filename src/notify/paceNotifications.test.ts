@@ -46,3 +46,18 @@ describe("PaceNotifier", () => {
     expect(evaluate(notifier, 93, DEFAULT_SETTINGS.notifications)).toEqual([]);
   });
 });
+
+it("rearms a limit without a reset only after its reading recovers", () => {
+  const notifier = new PaceNotifier();
+  const alerts = (used: number) => {
+    const readings = runtimes(used);
+    const line = readings["codex@52d0"]!.snapshot!.lines[0]!;
+    if (line.type === "progress") delete line.resetsAt;
+    return notifier.evaluate(catalog, readings, placed, () => true, ALL_ON, DEFAULT_DISPLAY, () => "Quota", now);
+  };
+  expect(alerts(30)).toHaveLength(0);
+  expect(alerts(95)).toHaveLength(1);
+  expect(alerts(98)).toHaveLength(0);
+  expect(alerts(20)).toHaveLength(0);
+  expect(alerts(95)).toHaveLength(1);
+});

@@ -4,7 +4,7 @@
  * open while the pointer is over the trigger or the panel, and closes after a brief grace period so
  * the pointer can travel between the two. Only one panel is open at a time.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useId, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { hideTooltip } from "./tooltip";
 
@@ -27,7 +27,7 @@ interface HoverPopoverProps {
   panel: () => ReactNode;
   children: (state: { highlighted: boolean }) => ReactNode;
   className?: string;
-  label?: string;
+  label: string;
 }
 
 interface Position {
@@ -51,6 +51,7 @@ function place(anchor: DOMRect, width: number, height: number): Position {
 }
 
 export function HoverPopover({ enabled, width, panel, children, className, label }: HoverPopoverProps) {
+  const panelId = useId();
   const triggerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -112,7 +113,22 @@ export function HoverPopover({ enabled, width, panel, children, className, label
       <div
         ref={triggerRef}
         className={className}
-        aria-label={label}
+        role={enabled ? "button" : undefined}
+        aria-label={enabled ? label : undefined}
+        aria-haspopup={enabled ? "dialog" : undefined}
+        aria-expanded={enabled ? open : undefined}
+        aria-controls={open ? panelId : undefined}
+        onClick={() => enabled && setOpen(true)}
+        onKeyDown={(event) => {
+          if (!enabled) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            setOpen(true);
+          } else if (event.key === "Escape" && open) {
+            event.stopPropagation();
+            close();
+          }
+        }}
         onPointerEnter={enter}
         onPointerLeave={leave}
         onFocus={() => enabled && setOpen(true)}
@@ -126,7 +142,9 @@ export function HoverPopover({ enabled, width, panel, children, className, label
             <div
               ref={panelRef}
               className="uc-popover"
+              id={panelId}
               role="dialog"
+              aria-label={label}
               style={{
                 width,
                 left: pos?.left ?? -9999,

@@ -4,7 +4,7 @@
  * glyph, and pushes it only when the picture actually changed. The hidden popup keeps running, so the
  * taskbar updates while the popup is closed.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { messagesFor } from "@/i18n";
 import { backend } from "@/lib/backend";
 import { markArt } from "@/glance/markArt";
@@ -20,7 +20,7 @@ import { pushStripFrame, useTaskbarInfo, watchTaskbarInfo } from "./support";
 
 type Output =
   | { kind: "off"; tooltip: string }
-  | { kind: "bars"; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; tooltip: string }
+  | { kind: "bars"; pixelRatio: number; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; tooltip: string }
   | { kind: "text"; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; height: number; scale: number; maxWidth?: number; tooltip: string };
 
 function outputKey(output: Output): string {
@@ -28,7 +28,7 @@ function outputKey(output: Output): string {
   const values = output.content.groups
     .map((group) => `${group.brand}:${group.metrics.map((metric) => `${metric.period ?? ""} ${metric.value}/${metric.fraction.toFixed(3)}`).join(",")}`)
     .join(";");
-  if (output.kind === "bars") return `bars|${output.color}|${output.style}|${values}|${output.tooltip}`;
+  if (output.kind === "bars") return `bars|${output.pixelRatio}|${output.color}|${output.style}|${values}|${output.tooltip}`;
   return `text|${output.color}|${output.style}|${output.height}|${output.scale}|${output.maxWidth ?? ""}|${values}|${output.tooltip}`;
 }
 
@@ -40,7 +40,7 @@ async function apply(output: Output, appName: string, describeNatively: boolean)
   }
   if (output.kind === "bars") {
     const side = output.style === "menuBar" ? MENU_BAR_GLYPH_SIDE : GLYPH_SIDE;
-    const png = await renderBarsGlyph(output.content.bars, Math.max(2, Math.ceil(window.devicePixelRatio || 1)), output.color, side);
+    const png = await renderBarsGlyph(output.content.bars, Math.max(2, Math.ceil(output.pixelRatio)), output.color, side);
     await Promise.all([api.setTrayIcon(output.content.bars.length > 0 ? png : null, output.tooltip), pushStripFrame(null)]);
     return;
   }
@@ -71,7 +71,28 @@ async function describe(content: StripContent, height: number, scale: number): P
   return nativeStrip(content, height, scale, art);
 }
 
+function readPixelRatio(): number {
+  return window.devicePixelRatio || 1;
+}
+
+function watchPixelRatio(listener: () => void): () => void {
+  let query = window.matchMedia?.(`(resolution: ${readPixelRatio()}dppx)`);
+  const changed = () => {
+    query?.removeEventListener("change", changed);
+    query = window.matchMedia?.(`(resolution: ${readPixelRatio()}dppx)`);
+    query?.addEventListener("change", changed);
+    listener();
+  };
+  query?.addEventListener("change", changed);
+  window.addEventListener("resize", listener);
+  return () => {
+    query?.removeEventListener("change", changed);
+    window.removeEventListener("resize", listener);
+  };
+}
+
 export function useTaskbarStrip(): void {
+  const pixelRatio = useSyncExternalStore(watchPixelRatio, readPixelRatio);
   const ready = useApp((state) => state.ready);
   const layout = useApp((state) => state.layout);
   const catalog = useApp((state) => state.catalog);
@@ -121,7 +142,7 @@ export function useTaskbarStrip(): void {
     let output: Output;
     if (!showStrip || empty) output = { kind: "off", tooltip: empty ? messages.strip.tooltipEmpty : appName };
     else if (taskbar?.supported && iconStyle === "text") output = { kind: "text", content, color, style, height: taskbar.height, scale: taskbar.scale, maxWidth: taskbar.menuBar, tooltip };
-    else output = { kind: "bars", content, color, style, tooltip };
+    else output = { kind: "bars", pixelRatio, content, color, style, tooltip };
     const key = outputKey(output);
     if (key === lastKey.current) return;
     if (retry.current !== null) clearTimeout(retry.current);
@@ -135,5 +156,5 @@ export function useTaskbarStrip(): void {
           retry.current = setTimeout(() => setRetryAttempt((attempt) => attempt + 1), 5_000);
         }
       });
-  }, [ready, content, showStrip, iconStyle, taskbar, systemDark, display.language, info, retryAttempt]);
+  }, [ready, content, showStrip, iconStyle, taskbar, systemDark, display.language, info, retryAttempt, pixelRatio]);
 }

@@ -336,6 +336,7 @@ export interface AccountsMessages {
   remoteSteps: string;
   remoteOpen: string;
   remoteAddress: string;
+  remotePlaceholder: string;
   remoteFinish: string;
   remoteFinishing: string;
   waitingNote: string;
@@ -502,6 +503,29 @@ export interface Messages {
   chrome: ChromeMessages;
   customize: CustomizeMessages;
   settings: SettingsMessages;
+  bugReport: {
+    heading: string;
+    open: string;
+    title: string;
+    description: string;
+    steps: string;
+    privacy: string;
+    preview: string;
+    copy: string;
+    submit: string;
+    copied: string;
+    opened: string;
+    long: string;
+    failed: string;
+    link: string;
+    cancel: string;
+    reportDescription: string;
+    appInformation: string;
+    version: string;
+    platform: string;
+    language: string;
+    unknown: string;
+  };
   accounts: AccountsMessages;
   strip: StripMessages;
   glance: GlanceMessages;

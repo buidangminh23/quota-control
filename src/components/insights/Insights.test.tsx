@@ -643,9 +643,23 @@ describe("Claude resets", () => {
     act(() => updateSettings({ usedBankedResets: ["78"] }));
     await push(api, catalog([banked(DAY_MS, { id: "78" }), ...history()]));
     expect(notify).not.toHaveBeenCalled();
+    const stored = window.localStorage.getItem("quota-control.claude-resets-notified")!;
+    expect(JSON.parse(stored).expiring).not.toContain("78");
     act(() => updateSettings({ usedBankedResets: [] }));
     await push(api, catalog([banked(DAY_MS, { id: "78", note: "Same reset, after the mark was taken back." }), ...history()]));
-    expect(notify).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it("retries a deadline after delivery failed", async () => {
+    const api = await renderApp();
+    notify.mockClear();
+    window.localStorage.removeItem("quota-control.claude-resets-notified");
+    notify.mockRejectedValueOnce(new Error("notification unavailable"));
+    await push(api, catalog([banked(DAY_MS), ...history()]));
+    const seen = () => JSON.parse(window.localStorage.getItem("quota-control.claude-resets-notified")!).expiring;
+    expect(seen()).not.toContain("77");
+    await push(api, catalog([banked(DAY_MS, { note: "Retry" }), ...history()]));
+    expect(seen()).toContain("77");
   });
 
   it("announces a near deadline on the first run too", async () => {
@@ -685,7 +699,7 @@ describe("Claude resets", () => {
     const quick = (note: string) => reset("90", 60_000, { resetType: "banked", usableUntil: new Date(Date.now() + 2 * DAY_MS).toISOString(), note });
     await push(api, catalog([quick("A banked reset, good for two days."), ...history()]));
     expect(notify).toHaveBeenCalledOnce();
-    expect(notify).toHaveBeenCalledWith("Claude tặng lượt reset để dành", "A banked reset, good for two days.", { id: "claude-resets.reset.90", group: "resets" });
+    expect(notify).toHaveBeenCalledWith("Claude tặng lượt reset để dành", expect.stringMatching(/^A banked reset, good for two days\.\nCòn /), { id: "claude-resets.reset.90", group: "resets" });
     await push(api, catalog([quick("A banked reset, good for two days!"), ...history()]));
     expect(notify).toHaveBeenCalledOnce();
   });

@@ -4,6 +4,7 @@ import { MockBackend } from "@/lib/mockBackend";
 import { fixtureCatalog, fixtureEngineState } from "@/lib/fixtures";
 import { reconcileLayout } from "@/model/layout";
 import { useApp } from "@/state/store";
+import { renderBarsGlyph } from "./render";
 import { useTaskbarStrip } from "./useTaskbarStrip";
 
 vi.mock("./render", () => ({
@@ -43,6 +44,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   useApp.setState(fresh, true);
 });
 
@@ -74,4 +76,15 @@ it("cancels recovery when the hook unmounts", async () => {
   hook.unmount();
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   expect(frames).toHaveBeenCalledTimes(1);
+});
+
+it("rerenders a bars glyph after a display scale change with identical readings", async () => {
+  vi.stubGlobal("devicePixelRatio", 2);
+  useApp.setState({ settings: { ...useApp.getState().settings, iconStyle: "bars" } });
+  renderHook(useTaskbarStrip);
+  await act(async () => {});
+  expect(vi.mocked(renderBarsGlyph).mock.lastCall?.[1]).toBe(2);
+  vi.stubGlobal("devicePixelRatio", 3);
+  await act(async () => { window.dispatchEvent(new Event("resize")); });
+  expect(vi.mocked(renderBarsGlyph).mock.lastCall?.[1]).toBe(3);
 });

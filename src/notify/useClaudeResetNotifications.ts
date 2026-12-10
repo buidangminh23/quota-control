@@ -7,10 +7,9 @@
  *
  * The deadline reminder is for a reset the user can still apply: not one marked as applied, not
  * one whose scope leaves out every Claude account connected here, and not one announced in this
- * same run, whose own notification already says it. A deadline is recorded when it comes near
- * whether or not it was announced, so taking the applied mark back later does not send it.
+ * same run, whose own notification already says it.
  */
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { announceOnIsland } from "@/glance/alerts";
 import { insightsFor } from "@/i18n/insights";
 import { compactDuration, timeOnDayLabel } from "@/model/format";
@@ -66,6 +65,7 @@ function merged(seen: readonly string[], ids: readonly string[]): string[] {
 }
 
 export function useClaudeResetNotifications(): void {
+  const pendingDeadlines = useRef(new Set<string>());
   const enabled = useApp((state) => state.ready && state.settings.notifyClaudeResets);
   const language = useApp((state) => state.settings.language);
   const timeFormat = useApp((state) => state.settings.timeFormat);
@@ -86,31 +86,45 @@ export function useClaudeResetNotifications(): void {
     const seen = readSeen();
     const fresh = (date: Date) => now.getTime() - date.getTime() < FRESH_MS;
     const announcedNow = (reset: { id: string; announcedAt: Date }) => seen !== null && !seen.resets.includes(reset.id) && fresh(reset.announcedAt);
-    /** Until the core has said which accounts are connected, a deadline is neither sent nor recorded. */
-    const near =
-      accounts === null
-        ? []
-        : openBanked(feed.resets, now).filter((reset) => reset.usableUntil!.getTime() - now.getTime() <= EXPIRY_NOTICE_MS && !seen?.expiring.includes(reset.id));
-    const expiring = near.filter((reset) => !used.includes(reset.id) && concerns(reset, accounts ?? []) && !announcedNow(reset));
+    const expiring = accounts === null ? [] : openBanked(feed.resets, now).filter((reset) =>
+      reset.usableUntil!.getTime() - now.getTime() <= EXPIRY_NOTICE_MS &&
+      !used.includes(reset.id) && concerns(reset, accounts) &&
+      !seen?.expiring.includes(reset.id) && !pendingDeadlines.current.has(reset.id),
+    );
     writeSeen({
       resets: merged(seen?.resets ?? [], feed.resets.map((reset) => reset.id)),
       changes: merged(seen?.changes ?? [], feed.changes.map((change) => change.id)),
-      expiring: merged(seen?.expiring ?? [], near.map((reset) => reset.id)),
+      expiring: seen?.expiring ?? [],
     });
     const text = insightsFor(language).claude;
-    const send = (kind: string, title: string, message: string) => {
-      announceOnIsland({ title, body: message, brand: "claude", severity: "normal" });
-      const topic = { id: `claude-resets.${kind}`, group: RESETS_GROUP };
-      return notify(title, message, topic).catch((error: unknown) => console.error("Sending notification failed", error));
+    const send = async (kind: string, title: string, message: string, deadlineId?: string) => {
+      if (deadlineId) pendingDeadlines.current.add(deadlineId);
+      try {
+        announceOnIsland({ title, body: message, brand: "claude", severity: "normal" });
+        await notify(title, message, { id: `claude-resets.${kind}`, group: RESETS_GROUP });
+        const latest = deadlineId && readSeen();
+        if (deadlineId && latest) writeSeen({ ...latest, expiring: merged(latest.expiring, [deadlineId]) });
+      } catch (error) {
+        console.error("Sending notification failed", error);
+      } finally {
+        if (deadlineId) pendingDeadlines.current.delete(deadlineId);
+      }
     };
     for (const reset of expiring) {
       const until = reset.usableUntil!;
       const left = compactDuration((until.getTime() - now.getTime()) / 1000, language) ?? "";
-      void send(`expiring.${reset.id}`, text.notifyBankedTitle, text.notifyBankedBody(left, timeOnDayLabel(until, now, timeFormat, language)));
+      const reminder = text.notifyBankedBody(left, timeOnDayLabel(until, now, timeFormat, language));
+      if (announcedNow(reset)) {
+        void send(`reset.${reset.id}`, text.notifyResetTitle(reset.kind, reset.provisional), `${excerpt(reset.text)}\n${reminder}`, reset.id);
+      } else {
+        void send(`expiring.${reset.id}`, text.notifyBankedTitle, reminder, reset.id);
+      }
     }
     if (!seen) return;
     for (const reset of feed.resets) {
-      if (!seen.resets.includes(reset.id) && fresh(reset.announcedAt)) void send(`reset.${reset.id}`, text.notifyResetTitle(reset.kind, reset.provisional), excerpt(reset.text));
+      if (announcedNow(reset) && !expiring.some((item) => item.id === reset.id)) {
+        void send(`reset.${reset.id}`, text.notifyResetTitle(reset.kind, reset.provisional), excerpt(reset.text));
+      }
     }
     for (const change of feed.changes) {
       if (!seen.changes.includes(change.id) && fresh(change.announcedAt)) void send(`change.${change.id}`, text.notifyChangeTitle, excerpt(change.text));

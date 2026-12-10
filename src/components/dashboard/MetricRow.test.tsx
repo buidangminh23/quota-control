@@ -1,11 +1,12 @@
 import { Profiler, type ReactNode } from "react";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { setBackend } from "@/lib/backend";
 import { MockBackend } from "@/lib/mockBackend";
 import { makeWidget, WEEK_SECONDS } from "@/model/testHelpers";
 import { setSystemTimeZone } from "@/model/timeZone";
 import type { WidgetData } from "@/model/widgetData";
 import { useApp } from "@/state/store";
+import { HoverPopover } from "../ui/hoverPopover";
 import { MetricRow } from "./MetricRow";
 
 /** 16:04:00 on Friday 2 October 2026 in Hồ Chí Minh City. */
@@ -195,4 +196,13 @@ describe("a limit's row", () => {
     expect([rowOf("Sonnet").titleLine, rowOf("Sonnet").readingLine]).toEqual([["Sonnet", "Đặt lại sau 7 ngày 0 giờ"], ["Còn 100%"]]);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it("names the hover detail trigger and its keyboard-accessible panel", () => {
+  render(<HoverPopover enabled width={120} label="Usage details" panel={() => "Detail"}>{() => "Value"}</HoverPopover>);
+  const button = screen.getByRole("button", { name: "Usage details" });
+  fireEvent.keyDown(button, { key: "Enter" });
+  expect(button).toHaveAttribute("aria-controls", screen.getByRole("dialog", { name: "Usage details" }).id);
+  fireEvent.keyDown(button, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

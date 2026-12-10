@@ -40,7 +40,7 @@ describe("bug reports", () => {
     const url = new URL(open.mock.calls[0]![0]);
     expect(url.origin + url.pathname).toBe("https://github.com/buidangminh23/quota-control/issues/new");
     expect(url.searchParams.get("title")).toBe("Lỗi & # dấu");
-    expect(url.searchParams.get("body")).toContain("Version: 0.3.9");
+    expect(url.searchParams.get("body")).toContain("Phiên bản: 0.3.9");
     expect(url.searchParams.get("body")).not.toMatch(/private|log.txt|Công ty/);
     expect(screen.getByRole("status")).toHaveTextContent("Kiểm tra nội dung và bấm gửi trên GitHub");
   });

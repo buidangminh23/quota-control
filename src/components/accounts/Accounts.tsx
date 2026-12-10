@@ -132,6 +132,7 @@ export function LoginProgress({ messages }: { messages: Messages }) {
 }
 
 function RemoteAddress({ messages }: { messages: Messages }) {
+  const language = useLanguage();
   const [address, setAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const finish = () => {
@@ -139,7 +140,7 @@ function RemoteAddress({ messages }: { messages: Messages }) {
     setBusy(true);
     completeRemoteLogin(address)
       .then(() => setAddress(""))
-      .catch((error: unknown) => showNotice(error instanceof Error ? error.message : String(error), "notice"))
+      .catch((error: unknown) => showNotice(errorText(error, language), "notice"))
       .finally(() => setBusy(false));
   };
   return (
@@ -149,7 +150,7 @@ function RemoteAddress({ messages }: { messages: Messages }) {
         className="uc-text-field"
         type="url"
         value={address}
-        placeholder="http://localhost:…/callback?code=…"
+        placeholder={messages.accounts.remotePlaceholder}
         aria-label={messages.accounts.remoteAddress}
         onChange={(event) => setAddress(event.target.value)}
         onKeyDown={(event) => {

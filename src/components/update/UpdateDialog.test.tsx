@@ -4,7 +4,7 @@ import { MockBackend } from "@/lib/mockBackend";
 import type { UpdateStatus } from "@/lib/types";
 import { useApp } from "@/state/store";
 import { App } from "../../App";
-import { closeDialog, confirmAction, isDialogOpen } from "../ui/dialog";
+import { closeDialog, confirmAction, DialogLayer, isDialogOpen } from "../ui/dialog";
 import { closeMenu } from "../ui/menu";
 
 vi.mock("@/strip/useTaskbarStrip", () => ({ useTaskbarStrip: () => {} }));
@@ -133,4 +133,54 @@ describe("update dialog", () => {
     await expect(confirmed).resolves.toBe(false);
     expect(dialog("Đang cài bản 0.2.0…")).toBeInTheDocument();
   });
+});
+
+it("defers an automatic notice while editing, traps Tab and restores focus", async () => {
+  const api = await renderApp();
+  const input = document.createElement("input");
+  document.body.append(input);
+  act(() => input.focus());
+  act(() => api.setUpdateStatus(offer(FIRST_CHECK)));
+  expect(input).toHaveFocus();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  const opener = document.querySelector<HTMLButtonElement>("button:not(:disabled)")!;
+  act(() => opener.focus());
+  const buttons = within(dialog("Có phiên bản mới")).getAllByRole("button");
+  expect(buttons.at(-1)).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(buttons[0]).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+  expect(buttons.at(-1)).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(opener).toHaveFocus();
+  input.remove();
+});
+
+it("settles replaced and dismissed confirmations and keeps focus in the current card", async () => {
+  await renderApp();
+  const opener = document.querySelector<HTMLButtonElement>("button:not(:disabled)")!;
+  act(() => opener.focus());
+  expect(opener).toHaveFocus();
+  const ask = (title: string) => confirmAction({ title, message: "Question", confirmLabel: "Confirm", cancelLabel: "Cancel" });
+  let first!: Promise<boolean>;
+  let second!: Promise<boolean>;
+  act(() => { first = ask("First"); });
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+  expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  act(() => { second = ask("Second"); });
+  await expect(first).resolves.toBe(false);
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  act(() => closeDialog());
+  await expect(second).resolves.toBe(false);
+  expect(opener).toHaveFocus();
+});
+
+it("retains the chosen button when its confirmation rerenders", () => {
+  const frame = render(<DialogLayer />);
+  act(() => { void confirmAction({ title: "Remove", message: "Confirm?", confirmLabel: "Remove", cancelLabel: "Cancel" }); });
+  const confirm = screen.getByRole("button", { name: "Remove" });
+  act(() => confirm.focus());
+  frame.rerender(<DialogLayer />);
+  expect(confirm).toHaveFocus();
 });

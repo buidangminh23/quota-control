@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { messagesFor } from "@/i18n";
 import { setBackend } from "@/lib/backend";
 import { fixtureAccounts } from "@/lib/fixtures";
 import { MockBackend } from "@/lib/mockBackend";
 import type { ConnectedAccount } from "@/lib/types";
 import { startAccountLogin, useApp } from "@/state/store";
-import { Accounts } from "./Accounts";
+import { Accounts, LoginProgress } from "./Accounts";
 
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
@@ -75,4 +76,16 @@ it("moves an account into connected accounts only after local credentials are av
   expect(screen.queryByText("Cần kết nối trên máy này")).not.toBeInTheDocument();
   expect(screen.getByText("Đăng nhập qua trình duyệt")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Kết nối Codex · Office trên máy này" })).not.toBeInTheDocument();
+});
+
+it("translates a remote callback failure and uses the localized placeholder", async () => {
+  const completeAccountLogin = vi.fn().mockRejectedValue(new Error("Unsupported service"));
+  setBackend(Object.assign(new MockBackend(), { completeAccountLogin }));
+  useApp.setState({ accountLogin: { phase: "waiting", provider: "codex", method: "google", flowId: "test", browser: "remote" } });
+  const messages = messagesFor("vi");
+  render(<LoginProgress messages={messages} />);
+  const input = screen.getByPlaceholderText(messages.accounts.remotePlaceholder);
+  fireEvent.change(input, { target: { value: "http://localhost/callback" } });
+  await act(async () => fireEvent.keyDown(input, { key: "Enter" }));
+  expect(useApp.getState().notice?.text).toBe("Nhà cung cấp này chưa được hỗ trợ");
 });

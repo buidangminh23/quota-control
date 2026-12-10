@@ -5,7 +5,7 @@
  * system notification instead (`src-tauri/src/updates.rs`). Escape and the scrim close a notice;
  * Later snoozes an offer until the next check finds it again (`model/updateBanner.ts`).
  */
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useSyncExternalStore, useLayoutEffect, type ReactNode } from "react";
 import type { Messages } from "@/i18n";
 import type { PlatformKey } from "@/i18n/messages";
 import { backend } from "@/lib/backend";
@@ -14,7 +14,7 @@ import { updateNoticeOf, type UpdateBanner } from "@/model/updateBanner";
 import { useMessages } from "@/state/hooks";
 import { acknowledgeUpdate, checkForUpdates, dismissUpdate, installUpdate, useApp } from "@/state/store";
 import { REPOSITORY_URL } from "../chrome/about";
-import { holdDialog, useDialogRequest } from "../ui/dialog";
+import { holdDialog, useDialogFocus, useDialogRequest } from "../ui/dialog";
 import { Spinner } from "../ui/icons";
 import { closeMenu } from "../ui/menu";
 import { hideTooltip } from "../ui/tooltip";
@@ -116,6 +116,21 @@ function noticeOf(banner: UpdateBanner, messages: Messages, name: string, platfo
   }
 }
 
+function isEditingText(): boolean {
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement) return ["text", "search", "url", "email", "password", "tel", "number"].includes(active.type);
+  return active instanceof HTMLTextAreaElement || (active instanceof HTMLElement && active.isContentEditable);
+}
+
+function watchEditing(listener: () => void): () => void {
+  document.addEventListener("focusin", listener);
+  document.addEventListener("focusout", listener);
+  return () => {
+    document.removeEventListener("focusin", listener);
+    document.removeEventListener("focusout", listener);
+  };
+}
+
 export function UpdateDialog() {
   const status = useApp((state) => state.update);
   const dismissed = useApp((state) => state.dismissedUpdate);
@@ -124,16 +139,15 @@ export function UpdateDialog() {
   const covered = useDialogRequest();
   const messages = useMessages();
   const banner = ready ? updateNoticeOf(status, dismissed) : null;
-  if (!banner || covered) return null;
+  const editing = useSyncExternalStore(watchEditing, isEditingText);
+  if (!banner || covered || (!status?.manual && editing)) return null;
   const notice = noticeOf(banner, messages, info?.name ?? messages.chrome.appName, platformKey(info?.platform));
   return <NoticeCard key={banner.kind === "checking" ? banner.kind : `${banner.kind}|${banner.version ?? ""}`} notice={notice} />;
 }
 
 function NoticeCard({ notice }: { notice: Notice }) {
-  const cancelButton = useRef<HTMLButtonElement>(null);
   const cancel = notice.actions.find((action) => action.cancel);
-  const latestCancel = useRef(cancel);
-  latestCancel.current = cancel;
+  const { card, preferred } = useDialogFocus(() => cancel?.onSelect(), null);
 
   useLayoutEffect(() => {
     hideTooltip();
@@ -141,21 +155,11 @@ function NoticeCard({ notice }: { notice: Notice }) {
     return holdDialog();
   }, []);
 
-  useEffect(() => {
-    cancelButton.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      latestCancel.current?.onSelect();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
-
   return (
     <div className="uc-dialog-scrim" onPointerDown={(event) => event.target === event.currentTarget && cancel?.onSelect()}>
       <div
+        ref={card}
+        tabIndex={-1}
         className="uc-dialog uc-update-dialog"
         role="alertdialog"
         aria-modal="true"
@@ -172,7 +176,7 @@ function NoticeCard({ notice }: { notice: Notice }) {
           {notice.actions.map((action) => (
             <button
               key={action.label}
-              ref={action.cancel ? cancelButton : undefined}
+              ref={action.cancel ? preferred : undefined}
               type="button"
               className={`uc-button ${action.prominent ? "is-prominent" : "is-bordered"}`}
               onClick={action.onSelect}

@@ -3,7 +3,7 @@
  * message and its actions. Escape and the scrim cancel; Cancel starts focused so Enter never
  * confirms a destructive action by accident.
  */
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { closeMenu } from "./menu";
 import { hideTooltip } from "./tooltip";
 
@@ -39,14 +39,21 @@ function snapshot(): DialogRequest | null {
 export function openDialog(next: DialogRequest): void {
   hideTooltip();
   closeMenu();
+  const previous = request;
   request = next;
+  previous?.actions.find((action) => action.role === "cancel")?.onSelect?.();
   emit();
 }
 
 export function closeDialog(): void {
   if (!request) return;
+  choose(request.actions.find((action) => action.role === "cancel"));
+}
+
+function choose(action: DialogAction | undefined): void {
   request = null;
   emit();
+  action?.onSelect?.();
 }
 
 export function isDialogOpen(): boolean {
@@ -98,30 +105,49 @@ export function DialogLayer() {
   return <DialogCard request={req} />;
 }
 
-function DialogCard({ request: req }: { request: DialogRequest }) {
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const cancel = req.actions.find((action) => action.role === "cancel");
-
-  const choose = (action: DialogAction | undefined) => {
-    closeDialog();
-    action?.onSelect?.();
-  };
-
-  useEffect(() => {
-    cancelRef.current?.focus();
+export function useDialogFocus(onCancel: () => void, identity: unknown) {
+  const card = useRef<HTMLDivElement>(null);
+  const preferred = useRef<HTMLButtonElement>(null);
+  const cancel = useRef(onCancel);
+  useLayoutEffect(() => { cancel.current = onCancel; });
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const targets = () => Array.from(card.current?.querySelectorAll<HTMLElement>(
+      'button:not(:disabled),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[tabindex="0"]',
+    ) ?? []);
+    (preferred.current ?? targets()[0] ?? card.current)?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      choose(cancel);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        cancel.current();
+      } else if (event.key === "Tab") {
+        const elements = targets();
+        const index = elements.findIndex((element) => element === document.activeElement);
+        if (index < 0 || (event.shiftKey ? index === 0 : index === elements.length - 1)) {
+          event.preventDefault();
+          (event.shiftKey ? elements.at(-1) : elements[0])?.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  });
+  }, [identity]);
+  return { card, preferred };
+}
+
+function DialogCard({ request: req }: { request: DialogRequest }) {
+  const cancel = req.actions.find((action) => action.role === "cancel");
+  const { card, preferred } = useDialogFocus(closeDialog, req);
 
   return (
     <div className="uc-dialog-scrim" onPointerDown={(event) => event.target === event.currentTarget && choose(cancel)}>
-      <div className="uc-dialog" role="alertdialog" aria-modal="true" aria-labelledby="uc-dialog-title">
+      <div ref={card} tabIndex={-1} className="uc-dialog" role="alertdialog" aria-modal="true" aria-labelledby="uc-dialog-title">
         <h2 id="uc-dialog-title" className="uc-dialog-title">
           {req.title}
         </h2>
@@ -130,7 +156,7 @@ function DialogCard({ request: req }: { request: DialogRequest }) {
           {req.actions.map((action) => (
             <button
               key={action.label}
-              ref={action.role === "cancel" ? cancelRef : undefined}
+              ref={action.role === "cancel" ? preferred : undefined}
               type="button"
               className={`uc-button ${action.role === "destructive" ? "is-destructive" : action.role === "default" ? "is-prominent" : "is-bordered"}`}
               onClick={() => choose(action)}

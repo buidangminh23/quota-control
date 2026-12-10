@@ -4,7 +4,7 @@
  * together with the provider's links. Rows for limits the account's plan does not have drop out once
  * a successful read shows it (`offeredRows`). Right-click on the header or a row opens its context menu.
  */
-import { useMemo, type CSSProperties } from "react";
+import { useMemo, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { messagesFor, translate, type Messages } from "@/i18n";
 import { backend } from "@/lib/backend";
 import type { AccountProvider, ProviderRuntimeState, WidgetDescriptor } from "@/lib/types";
@@ -26,7 +26,7 @@ import { condensedTextRowOffsets, offeredRows, widgetDataFor, type DisplayOption
 import { useBarKind } from "@/state/hooks";
 import { navigate, openChatFor, refresh, setProviderEnabled, showNotice, updateLayout, useApp } from "@/state/store";
 import { ChevronDown, ChevronUp, ExternalIcon, Spinner, WarningTriangle } from "../ui/icons";
-import { openMenu, type MenuEntry } from "../ui/menu";
+import { openMenu, openMenuAt, type MenuEntry } from "../ui/menu";
 import { ProviderMark } from "../ui/ProviderMark";
 import { tooltipProps, truncatedTooltipProps } from "../ui/tooltip";
 import { BankedResetRow } from "./BankedResetRow";
@@ -72,6 +72,28 @@ function openChat(target: { provider: AccountProvider; label: string }, messages
     console.error("Opening chat failed", error);
     showNotice(messages.accounts.chatOpenFailed, "notice");
   });
+}
+
+function contextMenuProps(label: string, entries: () => MenuEntry[]) {
+  return {
+    role: "group",
+    tabIndex: 0,
+    "aria-label": label,
+    "aria-haspopup": "menu" as const,
+    "aria-keyshortcuts": "Shift+F10 ContextMenu",
+    onContextMenu(event: MouseEvent<HTMLElement>) {
+      event.preventDefault();
+      event.stopPropagation();
+      openMenu({ entries: entries(), anchor: { x: event.clientX, y: event.clientY } });
+    },
+    onKeyDown(event: KeyboardEvent<HTMLElement>) {
+      if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const trigger = event.currentTarget;
+      openMenuAt(trigger, entries(), { onClose: () => trigger.focus() });
+    },
+  };
 }
 
 export function ProviderSection({ group, runtime, display, refreshIntervalMs, now }: ProviderSectionProps) {
@@ -149,11 +171,7 @@ export function ProviderSection({ group, runtime, display, refreshIntervalMs, no
     <div
       key={descriptor.id}
       className="uc-row-host"
-      onContextMenu={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        openMenu({ entries: rowEntries(descriptor), anchor: { x: event.clientX, y: event.clientY } });
-      }}
+      {...contextMenuProps(data.title, () => rowEntries(descriptor))}
     >
       <MetricRow data={data} now={now} condensedTop={condensed.has(descriptor.id)} />
       {!tokenSource && canRedeemReset(data) ? <RedeemResetButton providerId={providerId} data={data} now={now} /> : null}
@@ -164,10 +182,7 @@ export function ProviderSection({ group, runtime, display, refreshIntervalMs, no
     <section className="uc-section" data-provider={providerBrand(group.provider)} aria-label={title} style={seriesColor ? ({ "--uc-series-color": seriesColor } as CSSProperties) : undefined}>
       <header
         className={termLines ? "uc-section-head has-term" : "uc-section-head"}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          openMenu({ entries: headerEntries(), anchor: { x: event.clientX, y: event.clientY } });
-        }}
+        {...contextMenuProps(title, headerEntries)}
       >
         <div className="uc-section-header">
           <span className="uc-section-mark">

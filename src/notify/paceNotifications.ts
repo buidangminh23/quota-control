@@ -82,8 +82,10 @@ export class PaceNotifier {
         for (const milestone of reached) {
           if (previous.has(milestone) || !toggles[milestone]) continue;
           const key = windowKey(descriptor, data, milestone);
-          if (this.fired.has(key)) continue;
-          this.fired.add(key);
+          if (data.resetsAt) {
+            if (this.fired.has(key)) continue;
+            this.fired.add(key);
+          }
           alerts.push({ key, milestone, title: title(entry, data.title), body: body(milestone, data, now, display.language) });
         }
       }

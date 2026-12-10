@@ -1,8 +1,8 @@
 import { setBackend } from "@/lib/backend";
-import { fixtureAccounts } from "@/lib/fixtures";
+import { fixtureAccounts, fixtureCatalog } from "@/lib/fixtures";
 import { MockBackend } from "@/lib/mockBackend";
 import type { AccountLoginResult, ConnectedAccount } from "@/lib/types";
-import { clearNotice, reloadAccounts, startApp, useApp } from "./store";
+import { clearNotice, reloadAccounts, reloadChats, reloadEnabledProviders, reloadServices, resetAllCustomization, setProviderEnabled, startApp, useApp } from "./store";
 
 const fresh = useApp.getState();
 let stop: (() => void) | undefined;
@@ -121,4 +121,43 @@ it("keeps the entire account snapshot if removed-login listing fails", async () 
   await reloadAccounts();
   expect(useApp.getState().accounts).toEqual(saved);
   expect(useApp.getState().removedLogins).toEqual(hidden);
+});
+
+it("retains the latest services, chats and enabled providers across overlapping reloads", async () => {
+  const api = new MockBackend();
+  setBackend(api);
+  const services = await api.listServices();
+  const chats = [{ id: "new", provider: "claude" as const, label: "New", createdAt: "2026-12-01" }];
+  const oldServices = deferred<typeof services>();
+  const oldChats = deferred<typeof chats>();
+  const oldSettings = deferred<null>();
+  vi.spyOn(api, "listServices").mockReturnValueOnce(oldServices.promise).mockResolvedValueOnce(services);
+  vi.spyOn(api, "listChatSessions").mockReturnValueOnce(oldChats.promise).mockResolvedValueOnce(chats);
+  vi.spyOn(api, "loadDocument").mockReturnValueOnce(oldSettings.promise).mockResolvedValueOnce({ enabledProviders: ["new"] });
+  const reload = () => Promise.all([reloadServices(), reloadChats(), reloadEnabledProviders()]);
+  const earlier = reload();
+  await reload();
+  oldServices.resolve([]);
+  oldChats.resolve([]);
+  oldSettings.resolve(null);
+  await earlier;
+  expect(useApp.getState().services).toEqual(services);
+  expect(useApp.getState().chats).toEqual(chats);
+  expect(useApp.getState().enabledProviders).toEqual(["new"]);
+});
+
+it("queues a customization reset behind the previous provider selection", async () => {
+  const api = new MockBackend();
+  setBackend(api);
+  const catalog = fixtureCatalog();
+  useApp.setState({ catalog });
+  const ids = catalog.map((entry) => entry.provider.id);
+  const earlier = deferred<void>();
+  const write = vi.spyOn(api, "setEnabledProviders").mockReturnValueOnce(earlier.promise).mockResolvedValue(undefined);
+  setProviderEnabled(ids[0]!, false);
+  await Promise.resolve();
+  resetAllCustomization();
+  expect(write).toHaveBeenCalledTimes(1);
+  earlier.resolve();
+  await vi.waitFor(() => expect(write).toHaveBeenLastCalledWith(ids));
 });
