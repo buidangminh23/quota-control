@@ -133,6 +133,17 @@ pub fn env_path(name: &str) -> Option<PathBuf> {
         .map(|value| expand_tilde(&value.to_string_lossy()))
 }
 
+fn create_private_dirs(path: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
 /// Write `bytes` to `path` atomically: temp file in the same directory, flushed, then renamed.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -143,22 +154,25 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("path has no parent directory"))?;
-    std::fs::create_dir_all(parent)?;
+    create_private_dirs(parent)?;
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
     let (temp, mut file) = loop {
         let sequence = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
         let temp = parent.join(format!(
             ".{file_name}.{}.{sequence}.tmp",
             std::process::id()
         ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
+        match options.open(&temp) {
             Ok(file) => break (temp, file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -177,7 +191,7 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
 }
 
 pub fn lock_documents(root: &std::path::Path) -> std::io::Result<std::fs::File> {
-    std::fs::create_dir_all(root)?;
+    create_private_dirs(root)?;
     let path = root.join("documents.lock");
     for ancestor in path.ancestors() {
         if let Ok(metadata) = std::fs::symlink_metadata(ancestor) {
@@ -213,6 +227,25 @@ mod tests {
     fn tilde_expands_to_home() {
         assert_eq!(expand_tilde("~/.claude"), home_dir().join(".claude"));
         assert_eq!(expand_tilde("/etc/hosts"), PathBuf::from("/etc/hosts"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn document_files_and_new_parent_directories_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let documents = dir.path().join("documents");
+        let locks = dir.path().join("locks");
+        let file = documents.join("nested").join("data");
+        write_atomic(&file, b"data").unwrap();
+        let _lock = lock_documents(&locks).unwrap();
+        let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(&locks.join("documents.lock")), 0o600);
+        for folder in [&documents, file.parent().unwrap(), &locks] {
+            assert_eq!(mode(folder), 0o700);
+        }
     }
 
     #[test]

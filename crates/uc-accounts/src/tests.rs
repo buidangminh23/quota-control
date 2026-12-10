@@ -10,6 +10,26 @@ fn secret(token: &str) -> Value {
 }
 
 #[test]
+fn failed_secret_cleanup_leaves_the_account_unregistered() {
+    let (store, _dir) = store();
+    let record = store
+        .import(
+            "codex",
+            "Test",
+            "fixture",
+            &secret("sample"),
+            CredentialMode::ManagedOauth,
+        )
+        .unwrap();
+    let revision = store.registry().unwrap().accounts[&record.id].credential_revision;
+    let path = store.secret_path(&record.id, revision);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(store.remove(&record.id).is_err());
+    assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
 fn credential_snapshots_preserve_reconnected_and_recreated_accounts() {
     let (store, _dir) = store();
     let original = secret("original");

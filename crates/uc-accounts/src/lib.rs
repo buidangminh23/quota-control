@@ -282,8 +282,8 @@ impl AccountStore {
         let _lock = storage::lock(&self.root)?;
         let mut registry = self.registry()?;
         let entry = registry.accounts.remove(id).ok_or(AccountError::NotFound)?;
-        storage::remove(&self.secret_path(id, entry.credential_revision))?;
         self.save_registry(&registry)?;
+        storage::remove(&self.secret_path(id, entry.credential_revision))?;
         let _ = storage::remove(&self.renewal_path(id));
         Ok(())
     }

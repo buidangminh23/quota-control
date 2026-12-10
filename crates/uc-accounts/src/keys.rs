@@ -317,8 +317,8 @@ impl KeyStore {
         let _lock = storage::lock(&self.root)?;
         let mut registry = self.registry()?;
         let entry = registry.keys.remove(id).ok_or(AccountError::NotFound)?;
-        storage::remove(&self.secret_path(id, entry.revision))?;
-        self.save_registry(&registry)
+        self.save_registry(&registry)?;
+        storage::remove(&self.secret_path(id, entry.revision))
     }
 
     /// Cards found on this computer (another app's login, an environment key) that the user
@@ -541,6 +541,18 @@ mod tests {
             })
             .count();
         assert_eq!(files, 1);
+    }
+
+    #[test]
+    fn failed_secret_cleanup_leaves_the_key_unregistered() {
+        let (store, _dir) = store();
+        let record = store.add("zai", "Test", "fixture", &Value::Null).unwrap();
+        let revision = store.registry().unwrap().keys[&record.id].revision;
+        let path = store.secret_path(&record.id, revision);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(store.remove(&record.id).is_err());
+        assert!(store.list().unwrap().is_empty());
     }
 
     #[test]
