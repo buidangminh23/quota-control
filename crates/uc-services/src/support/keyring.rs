@@ -145,41 +145,135 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod platform {
-    pub fn go_keyring(service: &str, user: &str) -> Option<String> {
-        let output = std::process::Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", service, "-a", user, "-w"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-            .filter(|value| !value.is_empty())
-    }
+#[cfg(any(unix, test))]
+use std::time::{Duration, Instant};
 
-    pub fn windows_prefixed(_prefix: &str) -> Vec<(String, String, String)> {
-        Vec::new()
-    }
+/// How long a secret read may take: the system may be asking the user to allow access.
+#[cfg(unix)]
+pub(crate) const SECRET_TIMEOUT: Duration = Duration::from_secs(60);
+/// After the store keeps a secret back, it is left alone this long, so a refusal costs one prompt
+/// per window instead of one on every refresh.
+#[cfg(any(unix, test))]
+pub(crate) const REFUSAL_BACKOFF: Duration = Duration::from_secs(30 * 60);
+
+#[cfg(any(unix, test))]
+pub(crate) fn backing_off(refused_at: Option<Instant>, now: Instant) -> bool {
+    refused_at.is_some_and(|at| now.saturating_duration_since(at) < REFUSAL_BACKOFF)
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-mod platform {
-    pub fn go_keyring(service: &str, user: &str) -> Option<String> {
-        let output = std::process::Command::new("secret-tool")
-            .args(["lookup", "service", service, "username", user])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
+/// The secret `read` returns, unless the store kept one back within [`REFUSAL_BACKOFF`]; a secret
+/// kept back starts the pause. Reads wait on each other, so two refreshes never prompt twice.
+#[cfg(unix)]
+pub(crate) fn unless_refused(
+    service: &str,
+    user: &str,
+    read: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static REFUSALS: LazyLock<Mutex<HashMap<(String, String), Instant>>> =
+        LazyLock::new(Mutex::default);
+    let mut refused = REFUSALS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    refused.retain(|_, at| backing_off(Some(*at), now));
+    let key = (service.to_owned(), user.to_owned());
+    if refused.contains_key(&key) {
+        return None;
+    }
+    let secret = read()
+        .map(|secret| secret.trim().to_string())
+        .filter(|secret| !secret.is_empty());
+    if secret.is_none() {
+        refused.insert(key, Instant::now());
+    }
+    secret
+}
+
+/// What a credential-store helper printed before it exited.
+#[cfg(unix)]
+pub(crate) struct Finished {
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+/// Runs a credential-store helper with no input; one still running after `timeout` is stopped
+/// (which also dismisses a prompt it was waiting on) and gives `None`. Its output is never waited
+/// on past that point, since a process it started may still hold the pipes open.
+#[cfg(unix)]
+pub(crate) fn run(program: &str, args: &[&str], timeout: Duration) -> Option<Finished> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let collect = |output: std::sync::mpsc::Receiver<String>| {
         output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-            .filter(|value| !value.is_empty())
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap_or_default()
+    };
+    Some(Finished {
+        success: status.success(),
+        stdout: collect(stdout),
+        stderr: collect(stderr),
+    })
+}
+
+/// Reads a helper's pipe to its end on its own thread, so a full pipe never stalls the helper, and
+/// hands the text over once the pipe closes.
+#[cfg(unix)]
+fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::sync::mpsc::Receiver<String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(pipe) = pipe {
+            let _ =
+                std::io::Read::read_to_end(&mut std::io::Read::take(pipe, 1024 * 1024), &mut bytes);
+        }
+        let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+    });
+    receiver
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::{SECRET_TIMEOUT, run, unless_refused};
+
+    pub fn go_keyring(service: &str, user: &str) -> Option<String> {
+        unless_refused(service, user, || {
+            #[cfg(target_os = "macos")]
+            let output = run(
+                "/usr/bin/security",
+                &["find-generic-password", "-s", service, "-a", user, "-w"],
+                SECRET_TIMEOUT,
+            )?;
+            #[cfg(not(target_os = "macos"))]
+            let output = run(
+                "secret-tool",
+                &["lookup", "service", service, "username", user],
+                SECRET_TIMEOUT,
+            )?;
+            output.success.then_some(output.stdout)
+        })
     }
 
     pub fn windows_prefixed(_prefix: &str) -> Vec<(String, String, String)> {
@@ -201,6 +295,17 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn refusing_one_keyring_item_leaves_other_accounts_available() {
+        assert!(unless_refused("fixture", "a", || None).is_none());
+        assert!(unless_refused("fixture", "a", || panic!("repeated prompt")).is_none());
+        assert_eq!(
+            unless_refused("fixture", "b", || Some("value".into())).as_deref(),
+            Some("value")
+        );
+    }
 
     #[test]
     fn blobs_decode_as_utf16_or_utf8() {

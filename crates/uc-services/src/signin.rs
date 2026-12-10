@@ -684,7 +684,9 @@ impl SignInManager {
             .filter(|sign_in| sign_in.methods().contains(&method))
             .ok_or_else(|| invalid("This service does not offer that sign-in."))?;
         let stale: Vec<String> = {
-            let flows = self.flows.lock().await;
+            let mut flows = self.flows.lock().await;
+            let now = Instant::now();
+            flows.retain(|_, flow| flow.expires > now || !flow.abort.is_finished());
             flows
                 .iter()
                 .filter(|(_, flow)| flow.service == known.id() || flow.expires <= Instant::now())
@@ -1240,6 +1242,39 @@ mod tests {
             crate::testing::header(&requests[0], "User-Agent"),
             Some("Fixture")
         );
+    }
+
+    #[tokio::test]
+    async fn expired_and_finished_saves_free_up_all_pending_slots() {
+        let http = Scripted::new().on("POST", "https://auth.example.com/device", 200,
+            r#"{"device_code":"dc","user_code":"U","verification_uri":"https://auth.example.com/device"}"#);
+        let (manager, _dir) = manager(&http);
+        for i in 0..MAX_FLOWS {
+            let stage = Arc::new(Stage::default());
+            assert!(stage.claim());
+            let task = tokio::spawn(async { Err(invalid("fixture")) });
+            let abort = task.abort_handle();
+            while !abort.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            manager.flows.lock().await.insert(
+                i.to_string(),
+                Flow {
+                    service: FIXTURE.id(),
+                    url: String::new(),
+                    expires: Instant::now(),
+                    task: Some(task),
+                    abort,
+                    stage,
+                },
+            );
+        }
+        let started = manager
+            .begin_with(&FIXTURE, Method::GitHub, LoginLanguage::English)
+            .await
+            .unwrap();
+        assert_eq!(manager.flows.lock().await.len(), 1);
+        manager.cancel(&started.flow_id).await;
     }
 
     #[tokio::test(start_paused = true)]

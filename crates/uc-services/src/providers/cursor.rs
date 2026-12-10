@@ -280,22 +280,21 @@ impl Service for Cursor {
             }
             None => base,
         };
-        let expired = || {
-            http::expired(if pasted.is_some() {
+        let expiry_message = if pasted.is_some() {
                 COOKIE_EXPIRED
             } else if secret.is_owned() {
                 oauth::SIGN_IN_EXPIRED
             } else {
                 EXPIRED
-            })
         };
+        let expired = || http::expired(expiry_message);
         let token = secret.str("/accessToken").ok_or_else(expired)?;
         if jwt::expires_at(token).is_some_and(|expiry| expiry <= context.now) {
             return Err(expired());
         }
         // The usage call below is the first request.
         let mut budget = Budget(MAX_REQUESTS - 1);
-        let usage = current_usage(context, token).await?;
+        let usage = current_usage(context, token, expiry_message).await?;
         let plan = plan_name(context, token, &mut budget).await;
         let membership = secret.str("/membershipType").and_then(membership_label);
         let facts = Facts::of(&usage);
@@ -626,10 +625,11 @@ fn web(path: &str, session: &Session) -> HttpRequest {
 async fn current_usage(
     context: &FetchContext<'_>,
     token: &str,
+    expiry_message: &str,
 ) -> Result<Value, SimpleProviderError> {
     let response = http::send(context.http, connect("GetCurrentPeriodUsage", token), APP).await?;
     if matches!(response.status, 401 | 403) {
-        return Err(http::expired(EXPIRED));
+        return Err(http::expired(expiry_message));
     }
     if !response.is_success() {
         return Err(http::status_error(&response, APP));
@@ -1718,6 +1718,20 @@ mod tests {
             assert_eq!(error.category, ErrorCategory::AuthExpired);
             assert_eq!(error.message, EXPIRED);
             assert_eq!(http.requests().len(), 1, "HTTP {status} is not retried");
+            let cookie = context_at(
+                &http,
+                json!({"apiKey":format!("user_123::{}", live_token())}),
+                now(),
+            );
+            assert_eq!(
+                Cursor.fetch(&cookie.context()).await.unwrap_err().message,
+                COOKIE_EXPIRED
+            );
+            let owned = owned_context_at(&http, secret(&live_token()), now());
+            assert_eq!(
+                Cursor.fetch(&owned.context()).await.unwrap_err().message,
+                oauth::SIGN_IN_EXPIRED
+            );
         }
     }
 

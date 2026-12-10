@@ -20,9 +20,30 @@ pub fn value(value: &str) -> String {
 }
 
 const URL_SENSITIVE_PARAMS: &[&str] = &[
-    "key", "api_key", "apikey", "token", "access_token", "secret", "password", "auth", "authorization", "bearer",
-    "credential", "user", "user_id", "userid", "account_id", "accountid", "profilearn", "profile_arn", "email",
+    "key",
+    "api_key",
+    "apikey",
+    "token",
+    "access_token",
+    "secret",
+    "password",
+    "auth",
+    "authorization",
+    "bearer",
+    "credential",
+    "user",
+    "user_id",
+    "userid",
+    "account_id",
+    "accountid",
+    "profilearn",
+    "profile_arn",
+    "email",
     "login",
+    "uuid",
+    "verifier",
+    "fingerprintid",
+    "fingerprinthash",
 ];
 
 /// Redact sensitive query parameters in a URL; the path is left intact.
@@ -35,7 +56,12 @@ pub fn url(url: &str) -> String {
         .map(|param| match param.split_once('=') {
             Some((name, val)) if !val.is_empty() => {
                 let lower = name.to_ascii_lowercase();
-                if URL_SENSITIVE_PARAMS.iter().any(|needle| lower.contains(needle)) {
+                if matches!(lower.as_str(), "sig" | "jwt") {
+                    format!("{name}=[REDACTED]")
+                } else if URL_SENSITIVE_PARAMS
+                    .iter()
+                    .any(|needle| lower.contains(needle))
+                {
                     format!("{name}={}", value(val))
                 } else {
                     param.to_string()
@@ -124,6 +150,16 @@ mod tests {
 
     #[test]
     fn redacts_sensitive_query_parameters_only() {
+        assert_eq!(
+            url("https://fixture/?sig=abcdefghijklmnop&jwt=abcdefghijklmno&design=blue"),
+            "https://fixture/?sig=[REDACTED]&jwt=[REDACTED]&design=blue"
+        );
+        for key in ["uuid", "verifier", "fingerprintId", "fingerprintHash"] {
+            assert_eq!(
+                url(&format!("https://example.test/?{key}=private")),
+                format!("https://example.test/?{key}=[REDACTED]")
+            );
+        }
         assert_eq!(
             url("https://api.example.com/v1?access_token=abcdefghijklmnop&page=2"),
             "https://api.example.com/v1?access_token=abcd...mnop&page=2"

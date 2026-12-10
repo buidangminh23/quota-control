@@ -371,7 +371,7 @@ fn signed_in(http: uc_core::SharedHttpClient, answer: Value) -> Converted {
             "authMethod": "social",
             "provider": provider,
         });
-        let (identity, label) = account_of(&http, &document).await;
+        let (identity, label) = account_of(&http, &document).await?;
         Ok(SignedIn {
             identity,
             label,
@@ -389,12 +389,10 @@ fn social_provider(wire: &str) -> Option<&'static str> {
     }
 }
 
-/// The account a new sign-in belongs to, as Kiro's usage answer names it (its user id and email);
-/// a hash of its refresh token when that answer cannot be had, which still keeps the card apart.
 async fn account_of(
     http: &uc_core::SharedHttpClient,
     document: &Value,
-) -> (String, Option<String>) {
+) -> Result<(String, Option<String>), SimpleProviderError> {
     let secret = Secret::owned(document.clone());
     let memo = Memo::default();
     let context = FetchContext {
@@ -403,21 +401,16 @@ async fn account_of(
         now: Utc::now(),
         memo: &memo,
     };
-    let answer = match session_of(&secret, context.now) {
-        Ok(session) => usage_limits(&context, &session).await.ok(),
-        Err(_) => None,
-    };
-    let text = |pointer: &str| {
-        answer
-            .as_ref()
-            .and_then(|body| value::text(body, pointer))
-            .map(str::to_string)
-    };
+    let session = session_of(&secret, context.now)?;
+    let answer = usage_limits(&context, &session).await?;
+    let text = |pointer: &str| value::text(&answer, pointer).map(str::to_string);
     let email = text("/userInfo/email");
     let identity = text("/userInfo/userId")
         .or_else(|| email.clone())
-        .unwrap_or_else(|| digest(value::text(document, "/refreshToken").unwrap_or_default()));
-    (identity, email)
+        .ok_or_else(|| {
+            http::not_available("Kiro did not return an account identity. Try signing in again.")
+        })?;
+    Ok((identity, email))
 }
 
 /// A sign-in made in Quota Control, renewed shortly before it expires: its refresh token is the
@@ -652,6 +645,8 @@ async fn usage_limits(
     if refused {
         return Err(if session.api_key {
             http::invalid(KEY_REFUSED)
+        } else if context.secret.is_owned() {
+            http::expired(oauth::SIGN_IN_EXPIRED)
         } else {
             http::expired(EXPIRED)
         });
@@ -1049,6 +1044,35 @@ mod sign_in_tests {
         Kiro.fetch(&scope.context()).await.unwrap();
         assert_eq!(http.requests().len(), 1);
         assert!(scope.renewed().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_login_requires_a_stable_identity_from_usage_limits() {
+        for (status, body) in [(200, "{}"), (503, "unavailable")] {
+            let client = Scripted::new().on("GET", USAGE, status, body);
+            let result = signed_in(
+                client.shared(),
+                json!({"tokens":{"accessToken":"new","refreshToken":"rotating"}}),
+            )
+            .await;
+            assert!(result.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_owned_login_refused_by_usage_prompts_to_sign_in_again() {
+        for status in [401, 403] {
+            let client = Scripted::new().on("GET", USAGE, status, "{}");
+            let scope = owned_context_at(
+                &client,
+                json!({"accessToken":"a","refreshToken":"r","expiresAt":(now()+Duration::hours(1)).to_rfc3339()}),
+                now(),
+            );
+            assert_eq!(
+                Kiro.fetch(&scope.context()).await.unwrap_err().message,
+                oauth::SIGN_IN_EXPIRED
+            );
+        }
     }
 
     #[tokio::test]

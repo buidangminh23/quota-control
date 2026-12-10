@@ -274,12 +274,27 @@ pub struct ReqwestHttpClient {
     client: reqwest::Client,
 }
 
+fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt
+            .previous()
+            .first()
+            .is_none_or(|source| source.origin() != attempt.url().origin())
+        {
+            attempt.stop()
+        } else {
+            reqwest::redirect::Policy::limited(10).redirect(attempt)
+        }
+    })
+}
+
 impl ReqwestHttpClient {
     pub const USER_AGENT: &'static str = concat!("QuotaControl/", env!("CARGO_PKG_VERSION"));
 
     pub fn new(proxy: Option<&ProxyConfig>) -> Result<Self, HttpError> {
         let mut builder = reqwest::Client::builder()
             .user_agent(Self::USER_AGENT)
+            .redirect(same_origin_redirects())
             .connect_timeout(Duration::from_secs(15))
             .pool_idle_timeout(Duration::from_secs(90));
         if let Some(proxy) = proxy {
@@ -301,6 +316,7 @@ impl ReqwestHttpClient {
     pub fn insecure_loopback() -> Result<Self, HttpError> {
         let client = reqwest::Client::builder()
             .user_agent(Self::USER_AGENT)
+            .redirect(same_origin_redirects())
             .no_proxy()
             .tls_danger_accept_invalid_certs(true)
             .build()
@@ -428,6 +444,12 @@ mod tests {
             result,
             Err(HttpError::Transport(message)) if message == "The response exceeded its size limit."
         ));
+    }
+
+    #[tokio::test]
+    async fn cross_origin_redirects_return_the_original_response() {
+        let response = serve(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:0/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), None).await.unwrap();
+        assert_eq!(response.status, 307);
     }
 
     #[tokio::test]

@@ -26,7 +26,9 @@
 
 use std::path::{Path, PathBuf};
 #[cfg(any(unix, test))]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -37,6 +39,10 @@ use uc_core::{
 };
 
 use crate::service::{Connection, FetchContext, Login, Reading, Roots, Secret, Service};
+#[cfg(unix)]
+use crate::support::keyring::{SECRET_TIMEOUT, run, unless_refused};
+#[cfg(test)]
+use crate::support::keyring::{REFUSAL_BACKOFF, backing_off};
 use crate::support::{http, lines, value};
 
 pub(crate) struct Zed;
@@ -319,102 +325,6 @@ fn is_zed_target(target: &str) -> bool {
 /// How long a listing may take: it reads no secret, so it never waits on the user.
 #[cfg(unix)]
 const LISTING_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a secret read may take: the system may be asking the user to allow access.
-#[cfg(unix)]
-const SECRET_TIMEOUT: Duration = Duration::from_secs(60);
-/// After the store keeps a secret back, it is left alone this long, so a refusal costs one prompt
-/// per window instead of one on every refresh.
-#[cfg(any(unix, test))]
-const REFUSAL_BACKOFF: Duration = Duration::from_secs(30 * 60);
-
-#[cfg(unix)]
-static REFUSED_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-
-#[cfg(any(unix, test))]
-fn backing_off(refused_at: Option<Instant>, now: Instant) -> bool {
-    refused_at.is_some_and(|at| now.saturating_duration_since(at) < REFUSAL_BACKOFF)
-}
-
-/// The secret `read` returns, unless the store kept one back within [`REFUSAL_BACKOFF`]; a secret
-/// kept back starts the pause. Reads wait on each other, so two refreshes never prompt twice.
-#[cfg(unix)]
-fn unless_refused(read: impl FnOnce() -> Option<String>) -> Option<String> {
-    let mut refused = REFUSED_AT
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if backing_off(*refused, Instant::now()) {
-        return None;
-    }
-    let secret = read()
-        .map(|secret| secret.trim().to_string())
-        .filter(|secret| !secret.is_empty());
-    *refused = secret.is_none().then(Instant::now);
-    secret
-}
-
-/// What a credential-store helper printed before it exited.
-#[cfg(unix)]
-struct Finished {
-    success: bool,
-    stdout: String,
-    stderr: String,
-}
-
-/// Runs a credential-store helper with no input; one still running after `timeout` is stopped
-/// (which also dismisses a prompt it was waiting on) and gives `None`. Its output is never waited
-/// on past that point, since a process it started may still hold the pipes open.
-#[cfg(unix)]
-fn run(program: &str, args: &[&str], timeout: Duration) -> Option<Finished> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    let collect = |output: std::sync::mpsc::Receiver<String>| {
-        output
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap_or_default()
-    };
-    Some(Finished {
-        success: status.success(),
-        stdout: collect(stdout),
-        stderr: collect(stderr),
-    })
-}
-
-/// Reads a helper's pipe to its end on its own thread, so a full pipe never stalls the helper, and
-/// hands the text over once the pipe closes.
-#[cfg(unix)]
-fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::sync::mpsc::Receiver<String> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = pipe {
-            let _ =
-                std::io::Read::read_to_end(&mut std::io::Read::take(pipe, 1024 * 1024), &mut bytes);
-        }
-        let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
-    });
-    receiver
-}
-
 /// The value on the line of `security`'s output that starts with `key`: `"acct"<blob>=` in the
 /// attributes, `password:` in the `-g` dump.
 #[cfg(any(target_os = "macos", test))]
@@ -537,7 +447,7 @@ mod store {
         else {
             return Vec::new();
         };
-        let token = unless_refused(|| {
+        let token = unless_refused(SERVER_URL, &user, || {
             let dump = run(
                 SECURITY,
                 &[
@@ -586,7 +496,7 @@ mod store {
         secret_tool_users(&listing)
             .into_iter()
             .map(|user| {
-                let token = unless_refused(|| {
+                let token = unless_refused(SERVER_URL, &user, || {
                     let lookup = run(
                         "secret-tool",
                         &["lookup", "url", SERVER_URL, "username", user.as_str()],

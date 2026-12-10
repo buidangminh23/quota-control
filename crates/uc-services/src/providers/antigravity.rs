@@ -185,9 +185,14 @@ impl Service for Antigravity {
         {
             Err(error) if error.category == ErrorCategory::AuthExpired => {
                 token = oauth::access_token(context, APP, &CLIENT, saved, true).await?;
-                cloud_code(context, "retrieveUserQuotaSummary", &token, json!({})).await?
+                cloud_code(context, "retrieveUserQuotaSummary", &token, json!({})).await
             }
-            result => result?,
+            result => result,
+        };
+        let (summary, summary_error) = match summary {
+            Ok(summary) => (summary, None),
+            Err(error) if error.category == ErrorCategory::Http5xx => (None, Some(error)),
+            Err(error) => return Err(error),
         };
         let meters = if let Some(meters) = summary.as_ref().and_then(summary_meters) {
             meters
@@ -198,7 +203,7 @@ impl Service for Antigravity {
             model_meters(&models)
         };
         if meters.is_empty() {
-            return Err(http::decoding(APP));
+            return Err(summary_error.unwrap_or_else(|| http::decoding(APP)));
         }
         let plan = plan(context, &token).await;
         let email = email(context, &token).await;
@@ -214,14 +219,19 @@ async fn cloud_code(
     token: &str,
     body: Value,
 ) -> Result<Option<Value>, SimpleProviderError> {
+    let mut failure = None;
     for base in BASES {
         let request = HttpRequest::post(format!("{base}/v1internal:{method}"))
             .bearer(token)
             .header("Accept", "application/json")
             .header("User-Agent", user_agent())
             .json_body(&body);
-        let Ok(response) = http::send(context.http, request, APP).await else {
-            continue;
+        let response = match http::send(context.http, request, APP).await {
+            Ok(response) => response,
+            Err(error) => {
+                failure = Some(error);
+                continue;
+            }
         };
         match response.status {
             401 | 403 => {
@@ -230,6 +240,7 @@ async fn cloud_code(
                 ));
             }
             429 => return Err(http::status_error(&response, APP)),
+            500..=599 => failure = Some(http::status_error(&response, APP)),
             status if (200..300).contains(&status) => {
                 if let Ok(body) = http::parse(&response, APP) {
                     return Ok(Some(body));
@@ -238,7 +249,7 @@ async fn cloud_code(
             _ => continue,
         }
     }
-    Ok(None)
+    failure.map_or(Ok(None), Err)
 }
 
 fn user_agent() -> String {
@@ -704,14 +715,15 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_and_empty_summaries_fall_back_to_reported_models() {
-        for summary in [
-            "{broken",
-            r#"{"groups":[]}"#,
-            r#"{"groups":[{"buckets":[]}]}"#,
+        for (status, summary) in [
+            (503, "{}"),
+            (200, "{broken"),
+            (200, r#"{"groups":[]}"#),
+            (200, r#"{"groups":[{"buckets":[]}]}"#),
         ] {
             let http = Scripted::new()
-                .on("POST", &format!("{}/v1internal:retrieveUserQuotaSummary", BASES[0]), 200, summary)
-                .on("POST", &format!("{}/v1internal:retrieveUserQuotaSummary", BASES[1]), 200, summary)
+                .on("POST", &format!("{}/v1internal:retrieveUserQuotaSummary", BASES[0]), status, summary)
+                .on("POST", &format!("{}/v1internal:retrieveUserQuotaSummary", BASES[1]), status, summary)
                 .on("POST", &format!("{}/v1internal:fetchAvailableModels", BASES[0]), 200,
                     r#"{"models":{"argon":{"displayName":"Gemini 4 Argon","quotaInfo":{"remainingFraction":0.01,"resetTime":"2026-11-14T03:59:21Z"}}}}"#);
             let scope = context_at(&http, secret(now() + Duration::minutes(30)), now());
@@ -940,6 +952,41 @@ mod tests {
         let scope = context_at(&http, secret(now() + Duration::minutes(30)), now());
         let error = Antigravity.fetch(&scope.context()).await.unwrap_err();
         assert_eq!(error.category, ErrorCategory::RateLimited);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_cloud_reports_a_network_failure() {
+        struct Offline;
+        #[async_trait::async_trait]
+        impl uc_core::HttpClient for Offline {
+            async fn send(
+                &self,
+                _: HttpRequest,
+            ) -> Result<uc_core::HttpResponse, uc_core::HttpError> {
+                Err(uc_core::HttpError::Timeout)
+            }
+        }
+        let client: uc_core::SharedHttpClient = std::sync::Arc::new(Offline);
+        let http = Scripted::new();
+        let scope = context_at(&http, secret(now() + Duration::minutes(30)), now());
+        let context = FetchContext {
+            http: &client,
+            ..scope.context()
+        };
+        assert_eq!(
+            Antigravity.fetch(&context).await.unwrap_err().category,
+            ErrorCategory::Network
+        );
+    }
+
+    #[tokio::test]
+    async fn server_failures_on_both_bases_keep_the_http_category() {
+        let http = Scripted::new()
+            .on("POST", BASES[0], 502, "")
+            .on("POST", BASES[1], 503, "");
+        let scope = context_at(&http, secret(now() + Duration::minutes(30)), now());
+        let error = Antigravity.fetch(&scope.context()).await.unwrap_err();
+        assert_eq!(error.category, ErrorCategory::http(503));
     }
 
     #[test]

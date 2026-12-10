@@ -6,9 +6,10 @@ use uc_core::{ErrorCategory, HttpRequest, HttpResponse, SharedHttpClient, Simple
 /// Send `request` and return the response, whatever its status.
 pub async fn send(
     http: &SharedHttpClient,
-    request: HttpRequest,
+    mut request: HttpRequest,
     service: &str,
 ) -> Result<HttpResponse, SimpleProviderError> {
+    request.max_response_bytes.get_or_insert(4 * 1024 * 1024);
     http.send(request).await.map_err(|_| {
         SimpleProviderError::new(
             ErrorCategory::Network,
@@ -73,4 +74,23 @@ pub fn not_available(message: impl Into<String>) -> SimpleProviderError {
 
 pub fn expired(message: impl Into<String>) -> SimpleProviderError {
     SimpleProviderError::new(ErrorCategory::AuthExpired, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn requests_have_a_default_response_limit_and_respect_explicit_limits() {
+        let http = crate::testing::Scripted::new();
+        for request in [
+            HttpRequest::get("https://example.test"),
+            HttpRequest::get("https://example.test").max_response_bytes(1024),
+        ] {
+            send(&http.shared(), request, "Fixture").await.unwrap();
+        }
+        let requests = http.requests();
+        assert_eq!(requests[0].max_response_bytes, Some(4 * 1024 * 1024));
+        assert_eq!(requests[1].max_response_bytes, Some(1024));
+    }
 }
