@@ -145,6 +145,17 @@ impl Envelope {
     }
 
     fn validate(&self, now: DateTime<Utc>) -> Result<(), String> {
+        if self
+            .billing
+            .values()
+            .any(|entry| entry.evidence.observed_at > now)
+        {
+            return Err("Invalid sync billing evidence".into());
+        }
+        self.validate_stored()
+    }
+
+    fn validate_stored(&self) -> Result<(), String> {
         if self.version != 1
             || self.device_id.is_nil()
             || self.fields.len() > MAX_FIELDS
@@ -191,7 +202,6 @@ impl Envelope {
             if *key != billing_key(evidence)
                 || !valid_uuid(&evidence.account_uuid)
                 || !matches!(evidence.provider.as_str(), "claude" | "codex")
-                || evidence.observed_at > now
                 || match (&evidence.plan, evidence.ends_at) {
                     (None, None) => false,
                     (Some(plan), Some(end)) => {
@@ -369,7 +379,7 @@ impl State {
                     .insert(key, BillingEntry { revision, evidence });
             }
         }
-        self.envelope.validate(now)
+        self.envelope.validate_stored()
     }
 }
 
@@ -461,7 +471,7 @@ impl DeviceSyncStore {
                 state.envelope.billing.insert(key.clone(), value.clone());
             }
         }
-        state.envelope.validate(now)?;
+        state.envelope.validate_stored()?;
         let (settings, layout) =
             render_documents(&state.envelope.fields, &local.settings, &local.layout)?;
         let mut report = ImportReport {
@@ -476,6 +486,9 @@ impl DeviceSyncStore {
             .map_err(|_| "Cannot read billing evidence")?;
         for entry in state.envelope.billing.values() {
             let evidence = &entry.evidence;
+            if evidence.observed_at > now {
+                continue;
+            }
             let matched = local.accounts.iter().find(|account| {
                 account.metadata.provider == evidence.provider
                     && account.metadata.account_uuid == evidence.account_uuid
@@ -684,7 +697,7 @@ impl DeviceSyncStore {
             Ok(Some(bytes)) => {
                 let state: State = serde_json::from_slice(&bytes)
                     .map_err(|_| "Invalid sync state; existing file was preserved")?;
-                state.envelope.validate(Utc::now())?;
+                state.envelope.validate_stored()?;
                 if state.billing_updates.len() > MAX_ACCOUNTS
                     || state.billing_updates.iter().any(|(id, revision)| {
                         !valid_account_id(id) || *revision == 0 || *revision > state.revision
@@ -1359,6 +1372,33 @@ mod tests {
     fn use_result(local: &mut LocalState, result: &ImportResult) {
         local.settings = result.settings.clone();
         local.layout = result.layout.clone();
+    }
+
+    #[test]
+    fn a_clock_rollback_preserves_stored_evidence_but_rejects_a_future_import() {
+        let now = Utc::now();
+        let ahead = now + Duration::days(1);
+        let dir = tempfile::tempdir().unwrap();
+        let (store, billing) = stores(dir.path());
+        let original = store.export(&local(now), &billing, now).unwrap();
+        billing
+            .save_from(
+                "codex",
+                UUID,
+                "Pro 5x",
+                Some(ahead + Duration::days(10)),
+                ahead,
+                "browser",
+            )
+            .unwrap();
+        let future = store.export(&local(ahead), &billing, ahead).unwrap();
+        assert!(!future.billing.is_empty());
+        assert!(store.import(&future, &local(now), &billing, now).is_err());
+        assert_eq!(
+            store.export(&local(now), &billing, now).unwrap().billing,
+            future.billing
+        );
+        assert!(store.import(&original, &local(now), &billing, now).is_ok());
     }
 
     #[test]

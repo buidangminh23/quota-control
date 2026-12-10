@@ -832,7 +832,7 @@ impl HttpClient for SubscriptionHttp {
 }
 
 #[tokio::test]
-async fn claude_plan_downgrades_and_renews_while_usage_remains_rate_limited() {
+async fn claude_profile_reads_pause_during_cooldown_and_resume_with_usage() {
     let client = Arc::new(SubscriptionHttp {
         profiles: Mutex::new([
             json!({"organization":{"organization_type":"claude_pro", "subscription_created_at":"2026-09-15T00:00:00Z"}}),
@@ -853,8 +853,8 @@ async fn claude_plan_downgrades_and_renews_while_usage_remains_rate_limited() {
     let provider = provider.with_clock(Arc::new(move || *read_clock.lock().unwrap()));
     for (offset, plan, started) in [
         (0, "Pro", Some("2026-09-15T00:00:00Z")),
-        (5, "Free", None),
-        (10, "Pro", Some("2026-09-20T00:00:00Z")),
+        (60, "Free", None),
+        (120, "Pro", Some("2026-09-20T00:00:00Z")),
     ] {
         let checked = now() + chrono::Duration::minutes(offset);
         *clock.lock().unwrap() = checked;
@@ -869,6 +869,10 @@ async fn claude_plan_downgrades_and_renews_while_usage_remains_rate_limited() {
                 checked_at: Some(checked),
             })
         );
+        *clock.lock().unwrap() = checked + chrono::Duration::minutes(6);
+        let during = provider.refresh(RefreshContext::scheduled()).await;
+        assert_eq!(during.error_category, Some(ErrorCategory::RateLimited));
+        assert_eq!(during.plan_checked_at, Some(checked));
     }
     assert_eq!(
         client
@@ -878,7 +882,7 @@ async fn claude_plan_downgrades_and_renews_while_usage_remains_rate_limited() {
     );
     assert_eq!(
         client.usage_calls.load(std::sync::atomic::Ordering::SeqCst),
-        1
+        3
     );
     std::fs::write(directory.path().join("credentials.json"), b"{}").unwrap();
     let invalid = provider.refresh(RefreshContext::manual()).await;
@@ -1003,7 +1007,7 @@ async fn claude_billing_is_read_independently_of_usage_and_removed_on_a_live_dow
             checked_at: Some(later)
         })
     );
-    *clock.lock().unwrap() = now() + chrono::Duration::minutes(5);
+    *clock.lock().unwrap() = now() + chrono::Duration::minutes(60);
     let free = provider.refresh(RefreshContext::scheduled()).await;
     assert_eq!(free.plan.as_deref(), Some("Free"));
     assert_eq!(free.plan_term, None);

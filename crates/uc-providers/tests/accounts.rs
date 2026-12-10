@@ -342,6 +342,7 @@ fn claude_doc(expiry: i64) -> Value {
 struct LoginHttp {
     requests: Mutex<Vec<HttpRequest>>,
     tokens: Value,
+    usage_status: u16,
 }
 
 #[async_trait]
@@ -354,10 +355,15 @@ impl HttpClient for LoginHttp {
         } else {
             json!({"five_hour":{"utilization":15},"rate_limit":{"primary_window":{"used_percent":15}}})
         };
+        let status = if request.url.ends_with("/usage") {
+            self.usage_status
+        } else {
+            200
+        };
         self.requests.lock().unwrap().push(request);
         tokio::task::yield_now().await;
         Ok(HttpResponse {
-            status: 200,
+            status,
             headers: HashMap::new(),
             body: serde_json::to_vec(&response).unwrap(),
         })
@@ -368,6 +374,7 @@ fn http(tokens: Value) -> Arc<LoginHttp> {
     Arc::new(LoginHttp {
         requests: Mutex::new(Vec::new()),
         tokens,
+        usage_status: 200,
     })
 }
 
@@ -454,14 +461,14 @@ async fn renewal_failures_report_safe_recovery_without_changing_credentials() {
         (
             401,
             json!({"error":{"code":"secret-fixture","message":"secret-fixture"}}),
-            ErrorCategory::AuthExpired,
-            fallback,
+            ErrorCategory::Http4xx,
+            temporary,
         ),
         (
             403,
             json!({"error":"secret-fixture"}),
-            ErrorCategory::AuthExpired,
-            fallback,
+            ErrorCategory::Http4xx,
+            temporary,
         ),
         (
             429,
@@ -496,8 +503,8 @@ async fn renewal_failures_report_safe_recovery_without_changing_credentials() {
     cases.push((
         403,
         b"<html>secret-fixture</html>".to_vec(),
-        ErrorCategory::AuthExpired,
-        fallback,
+        ErrorCategory::Http4xx,
+        temporary,
     ));
     for (status, body, category, message) in cases {
         let (_dir, store) = store();
@@ -545,7 +552,7 @@ impl HttpClient for CountedRefusal {
 }
 
 #[tokio::test]
-async fn a_refused_refresh_token_is_not_sent_again_until_the_account_signs_in_again() {
+async fn a_refusal_expires_after_one_hour_and_a_new_sign_in_resets_it_immediately() {
     let (_dir, store) = store();
     let record = store
         .import(
@@ -559,19 +566,173 @@ async fn a_refused_refresh_token_is_not_sent_again_until_the_account_signs_in_ag
     let http = Arc::new(CountedRefusal {
         posts: Mutex::new(0),
     });
-    let provider = runtimes_with_client(store.clone(), http.clone())
-        .unwrap()
-        .remove(0);
+    let clock = Arc::new(Mutex::new(Utc::now()));
+    let read_clock = clock.clone();
+    let provider = LocalProvider::new(
+        ProviderKind::Claude,
+        CredentialStore::for_account(ProviderKind::Claude, store.clone(), record.clone()),
+        http.clone(),
+    )
+    .with_clock(Arc::new(move || *read_clock.lock().unwrap()));
     for _ in 0..3 {
         let snapshot = provider.refresh(RefreshContext::manual()).await;
         assert_eq!(snapshot.error_category, Some(ErrorCategory::AuthExpired));
     }
     assert_eq!(*http.posts.lock().unwrap(), 1);
+    *clock.lock().unwrap() += chrono::Duration::hours(1);
+    provider.refresh(RefreshContext::manual()).await;
+    assert_eq!(*http.posts.lock().unwrap(), 2);
     let mut signed_in = claude_doc(1);
     signed_in["claudeAiOauth"]["refreshToken"] = json!("fixture-refresh-new");
     store.update_credentials(&record.id, &signed_in).unwrap();
     provider.refresh(RefreshContext::manual()).await;
-    assert_eq!(*http.posts.lock().unwrap(), 2);
+    assert_eq!(*http.posts.lock().unwrap(), 3);
+}
+
+#[tokio::test]
+async fn usage_rejection_after_renewal_backs_off_across_reads() {
+    let (_dir, store) = store();
+    store
+        .import(
+            "claude",
+            "Managed",
+            "account-a|org-a",
+            &claude_doc(4_000_000_000_000),
+            CredentialMode::ManagedOauth,
+        )
+        .unwrap();
+    let client = Arc::new(LoginHttp {
+        requests: Mutex::default(),
+        tokens: json!({"access_token":"fresh","refresh_token":"rotated","expires_in":3600}),
+        usage_status: 401,
+    });
+    for _ in 0..3 {
+        let provider = runtimes_with_client(store.clone(), client.clone())
+            .unwrap()
+            .remove(0);
+        assert!(provider.refresh(RefreshContext::manual()).await.is_error());
+    }
+    assert_eq!(
+        client
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_failed_rotation_write_retries_storage_before_contacting_the_provider_again() {
+    struct UnavailableStore {
+        directory: std::path::PathBuf,
+        posts: Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl HttpClient for UnavailableStore {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+            let body = if request.method == "POST" {
+                let submitted: Value =
+                    serde_json::from_slice(request.body.as_ref().unwrap()).unwrap();
+                let mut posts = self.posts.lock().unwrap();
+                posts.push(submitted["refresh_token"].as_str().unwrap().to_owned());
+                if posts.len() == 1 {
+                    std::fs::rename(
+                        self.directory.join("registry.lock"),
+                        self.directory.join("held"),
+                    )
+                    .unwrap();
+                    std::fs::create_dir(self.directory.join("registry.lock")).unwrap();
+                }
+                json!({"access_token":"fresh","refresh_token":"rotated","expires_in":3600})
+            } else if request.url.ends_with("/profile") {
+                json!({"organization":{"organization_type":"claude_pro"}})
+            } else {
+                json!({"five_hour":{"utilization":15}})
+            };
+            Ok(HttpResponse {
+                status: 200,
+                headers: Default::default(),
+                body: serde_json::to_vec(&body).unwrap(),
+            })
+        }
+    }
+    let (_dir, store) = store();
+    store
+        .import(
+            "claude",
+            "Managed",
+            "account-a|org-a",
+            &claude_doc(1),
+            CredentialMode::ManagedOauth,
+        )
+        .unwrap();
+    let client = Arc::new(UnavailableStore {
+        directory: store.directory().to_owned(),
+        posts: Default::default(),
+    });
+    let provider = runtimes_with_client(store.clone(), client.clone())
+        .unwrap()
+        .remove(0);
+    assert!(provider.refresh(RefreshContext::manual()).await.is_error());
+    std::fs::remove_dir(store.directory().join("registry.lock")).unwrap();
+    std::fs::rename(
+        store.directory().join("held"),
+        store.directory().join("registry.lock"),
+    )
+    .unwrap();
+    assert!(!provider.refresh(RefreshContext::manual()).await.is_error());
+    assert_eq!(
+        *client.posts.lock().unwrap(),
+        ["fixture-refresh", "rotated"]
+    );
+}
+
+#[tokio::test]
+async fn a_rotation_for_a_different_account_cannot_replace_the_saved_refresh_token() {
+    let (_dir, store) = store();
+    let original = claude_doc(1);
+    let record = store
+        .import(
+            "claude",
+            "Managed",
+            "account-a|org-a",
+            &original,
+            CredentialMode::ManagedOauth,
+        )
+        .unwrap();
+    let client = http(
+        json!({"access_token":"other","refresh_token":"other-rotation","account":{"uuid":"other"},"expires_in":3600}),
+    );
+    let provider = runtimes_with_client(store.clone(), client)
+        .unwrap()
+        .remove(0);
+    assert!(provider.refresh(RefreshContext::manual()).await.is_error());
+    assert_eq!(store.credentials(&record.id).unwrap(), original);
+}
+
+#[tokio::test]
+async fn incomplete_renewal_keeps_rotated_refresh_token_for_the_next_attempt() {
+    let (_dir, store) = store();
+    let record = store
+        .import(
+            "claude",
+            "Managed",
+            "account-a|org-a",
+            &claude_doc(1),
+            CredentialMode::ManagedOauth,
+        )
+        .unwrap();
+    let client = http(json!({"refresh_token":"rotated","access_token":"incomplete"}));
+    let provider = runtimes_with_client(store.clone(), client)
+        .unwrap()
+        .remove(0);
+    assert!(provider.refresh(RefreshContext::manual()).await.is_error());
+    let saved = store.credentials(&record.id).unwrap();
+    assert_eq!(saved["claudeAiOauth"]["refreshToken"], "rotated");
+    assert_eq!(saved["claudeAiOauth"]["accessToken"], "fixture-old");
 }
 
 #[tokio::test]

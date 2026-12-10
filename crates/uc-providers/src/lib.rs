@@ -367,6 +367,12 @@ impl LocalProvider {
             ));
         }
         self.verify_cli_identity(&credentials).await?;
+        if self.cooldown.lock().await.is_some_and(|until| until > now) {
+            return Err(SimpleProviderError::new(
+                ErrorCategory::RateLimited,
+                "Usage updates are rate limited. Waiting before retrying.",
+            ));
+        }
         let subscription = if self.kind == ProviderKind::Claude {
             self.profile_term
                 .get(&self.http, &credentials.access_token, now)
@@ -374,12 +380,6 @@ impl LocalProvider {
         } else {
             None
         };
-        if self.cooldown.lock().await.is_some_and(|until| until > now) {
-            return Err(SimpleProviderError::new(
-                ErrorCategory::RateLimited,
-                "Usage updates are rate limited. Waiting before retrying.",
-            ));
-        }
         let mut response = self.request_usage(&credentials).await?;
         if response.status == 401 {
             let renewed = self

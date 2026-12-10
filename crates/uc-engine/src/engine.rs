@@ -200,6 +200,21 @@ fn reset_deadline(snapshot: &ProviderSnapshot, config: &EngineConfig) -> Option<
         .min()
 }
 
+fn improves_plan_term(current: Option<&PlanTerm>, previous: Option<&PlanTerm>) -> bool {
+    match (current, previous) {
+        (
+            Some(PlanTerm::Stated {
+                checked_at: new, ..
+            }),
+            Some(PlanTerm::Stated {
+                checked_at: old, ..
+            }),
+        ) => new >= old && current != previous,
+        (Some(PlanTerm::Stated { .. }), _) | (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 /// Re-renders a snapshot's spend rows from preserved daily history (upstream
 /// `UsageHistorySnapshotRenderer`). Injected so the engine stays independent of the log scanners.
 pub trait HistoryRenderer: Send + Sync {
@@ -794,7 +809,10 @@ impl Engine {
                         || (checked_at
                             == previous.plan_checked_at.unwrap_or(previous.refreshed_at)
                             && snapshot.plan == previous.plan
-                            && snapshot.plan_term != previous.plan_term) =>
+                            && improves_plan_term(
+                                snapshot.plan_term.as_ref(),
+                                previous.plan_term.as_ref(),
+                            )) =>
                 {
                     if previous.plan != snapshot.plan {
                         previous.quota_reset = None;
@@ -881,6 +899,28 @@ impl Engine {
                 != generation
             {
                 snapshot.plan_term = None;
+            }
+            if let Some(previous) = inner.snapshots.get(provider_id)
+                && previous.plan == snapshot.plan
+                && previous.refreshed_at <= snapshot.refreshed_at
+            {
+                for line in &mut snapshot.lines {
+                    if let MetricLine::Progress(current) = line
+                        && current.resets_at == Some(snapshot.refreshed_at)
+                        && let Some(reset) = previous.lines.iter().find_map(|line| match line {
+                            MetricLine::Progress(old)
+                                if old.label == current.label
+                                    && old.period_duration_ms == current.period_duration_ms =>
+                            {
+                                old.resets_at
+                            }
+                            _ => None,
+                        })
+                        && reset <= snapshot.refreshed_at
+                    {
+                        current.resets_at = Some(reset);
+                    }
+                }
             }
             snapshot.quota_reset = quota_reset_evidence(
                 inner.snapshots.get(provider_id),
@@ -1709,11 +1749,65 @@ mod tests {
         *provider.snapshot.lock() =
             subscription_snapshot("Max 20x", "2026-10-10T00:00:00Z", None, true);
         engine.refresh("claude", true).await;
-        assert_eq!(engine.snapshots()["claude"].plan_term, None);
+        assert_eq!(engine.snapshots()["claude"].plan_term, updated.plan_term);
         assert_eq!(
             engine.snapshots()["claude"].plan_checked_at,
             previous.plan_checked_at
         );
+    }
+
+    #[tokio::test]
+    async fn a_network_failure_after_profile_expiry_preserves_the_confirmed_term() {
+        let clock = TestClock::starting("2026-10-10T00:00:00Z");
+        let confirmed = subscription_snapshot(
+            "Pro",
+            "2026-10-10T00:00:00Z",
+            Some("2026-11-10T00:00:00Z"),
+            false,
+        );
+        let provider = snapshot_provider(confirmed.clone());
+        let (engine, _dir) = clocked_engine(vec![provider.clone()], &clock);
+        engine.refresh("claude", true).await;
+        clock.set("2026-10-10T00:06:00Z");
+        let mut failed = subscription_snapshot("Pro", "2026-10-10T00:00:00Z", None, true);
+        failed.refreshed_at = at("2026-10-10T00:06:00Z");
+        failed.error_category = Some(ErrorCategory::Network);
+        for term in [
+            None,
+            Some(PlanTerm::MonthlyFrom {
+                started_at: confirmed.refreshed_at,
+                checked_at: confirmed.plan_checked_at,
+            }),
+        ] {
+            failed.plan_term = term;
+            *provider.snapshot.lock() = failed.clone();
+            assert_eq!(engine.refresh("claude", true).await, RefreshOutcome::Failed);
+            assert_eq!(engine.snapshots()["claude"].plan_term, confirmed.plan_term);
+            assert_eq!(
+                engine.cache.load_snapshots(&["claude".into()])["claude"].plan_term,
+                confirmed.plan_term
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_zero_relative_resets_share_one_recheck_window() {
+        let clock = TestClock::starting("2026-10-10T00:00:00Z");
+        let (engine, _dir) = clocked_engine(vec![], &clock);
+        for seconds in [0, 30, 60, 90, 120, 150] {
+            let mut snapshot = reset_snapshot(10.0, 1.0, "2026-10-10T00:00:00Z");
+            snapshot.refreshed_at += chrono::Duration::seconds(seconds);
+            let MetricLine::Progress(line) = &mut snapshot.lines[0] else {
+                unreachable!()
+            };
+            line.resets_at = Some(snapshot.refreshed_at);
+            let id = snapshot.provider_id.clone();
+            engine.record_success(&id, snapshot, Duration::ZERO, false, 0);
+            assert_eq!(
+                reset_deadline(&engine.snapshots()[&id], &engine.config).is_some(),
+                seconds < 120
+            );
+        }
     }
 
     #[tokio::test]

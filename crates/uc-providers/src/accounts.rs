@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use uc_accounts::{AccountRecord, AccountStore, CredentialMode};
+use uc_accounts::{AccountError, AccountRecord, AccountStore, CredentialMode, CredentialSnapshot};
 use uc_core::{
     ErrorCategory, HttpRequest, ProviderRuntime, ReqwestHttpClient, SharedHttpClient,
     SimpleProviderError,
@@ -543,10 +543,8 @@ pub(crate) fn refresh_lock(id: &str) -> Arc<tokio::sync::Mutex<()>> {
     locks.entry(id.to_owned()).or_default().clone()
 }
 
-/// The renewal answers that refused a refresh token outright, by account store and account: a
-/// digest of the token and the error. The same token is not sent again; signing in again saves a new one. An expired Claude
-/// session was otherwise sent to the login service at every reading (23/11/2026).
-type RefusedRenewals = HashMap<(PathBuf, String), ([u8; 32], SimpleProviderError)>;
+type AccountKey = (PathBuf, String);
+type RefusedRenewals = HashMap<AccountKey, ([u8; 32], DateTime<Utc>, SimpleProviderError)>;
 
 fn refused_renewals() -> &'static Mutex<RefusedRenewals> {
     static REFUSED: OnceLock<Mutex<RefusedRenewals>> = OnceLock::new();
@@ -555,6 +553,32 @@ fn refused_renewals() -> &'static Mutex<RefusedRenewals> {
 
 fn token_digest(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
+}
+
+type PendingRotations = HashMap<AccountKey, (CredentialSnapshot, Value)>;
+
+fn pending_rotations() -> &'static Mutex<PendingRotations> {
+    static PENDING: OnceLock<Mutex<PendingRotations>> = OnceLock::new();
+    PENDING.get_or_init(Mutex::default)
+}
+
+fn save_rotation(
+    key: &AccountKey,
+    mut snapshot: CredentialSnapshot,
+    rotated: Value,
+) -> Result<Option<CredentialSnapshot>, SimpleProviderError> {
+    match snapshot.replace(&rotated) {
+        Ok(true) => Ok(Some(snapshot)),
+        Ok(false) => Ok(None),
+        Err(AccountError::Storage | AccountError::Protection) => {
+            pending_rotations()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(key.clone(), (snapshot, rotated));
+            Err(account_error())
+        }
+        Err(_) => Err(account_error()),
+    }
 }
 
 pub(crate) fn refresh_url(kind: ProviderKind) -> &'static str {
@@ -623,6 +647,14 @@ async fn ready_credentials_inner(
         let renewal = renewal_store
             .renewal_lock(&renewal_id)
             .map_err(|_| account_error())?;
+        let key = (renewal_store.directory().to_owned(), renewal_id.clone());
+        let pending = pending_rotations()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&key);
+        if let Some((snapshot, rotated)) = pending {
+            save_rotation(&key, snapshot, rotated)?;
+        }
         let snapshot = renewal_store
             .credential_snapshot(&renewal_id)
             .map_err(|_| account_error())?;
@@ -649,16 +681,27 @@ async fn ready_credentials_inner(
         })?;
     let digest = token_digest(refresh);
     let refusal_key = (store.directory().to_path_buf(), record.id.clone());
-    if let Some(error) = refused_renewals()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&refusal_key)
-        .filter(|(refused, _)| *refused == digest)
-        .map(|(_, error)| error.clone())
     {
-        return Err(error);
+        let mut refused = refused_renewals()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        refused.retain(|_, (_, until, _)| now < *until);
+        if let Some((token, _, error)) = refused.get(&refusal_key)
+            && *token == digest
+        {
+            return Err(error.clone());
+        }
     }
     let reason = if rejected_token == Some(credentials.access_token.as_str()) {
+        if document["_usageControl"]["renewedAt"]
+            .as_i64()
+            .is_some_and(|renewed| {
+                let elapsed = now.timestamp().saturating_sub(renewed);
+                (0..900).contains(&elapsed)
+            })
+        {
+            return Ok(credentials);
+        }
         "usage_rejected"
     } else {
         "access_expiring"
@@ -674,6 +717,7 @@ async fn ready_credentials_inner(
             HttpRequest::post(endpoint).header("Content-Type", "application/x-www-form-urlencoded").body(body.into_bytes())
         }
     };
+    let old_identity = identity(kind, &document)?;
     let response = http.send(request).await.map_err(|_| {
         SimpleProviderError::new(
             ErrorCategory::Network,
@@ -684,43 +728,98 @@ async fn ready_credentials_inner(
         let error = renewal_error(response.status, &response.body);
         tracing::warn!(target: "account_session", account = %record.id,
             status = response.status, reason = %error.message, "renewal_rejected");
-        if matches!(response.status, 400 | 401 | 403) {
+        if error.category == ErrorCategory::AuthExpired {
             refused_renewals()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .insert(refusal_key, (digest, error.clone()));
+                .insert(
+                    refusal_key,
+                    (digest, now + chrono::Duration::hours(1), error.clone()),
+                );
         }
         return Err(error);
     }
     let refreshed: Value = response
         .json()
         .map_err(|_| auth_error("The login service returned an invalid token response."))?;
-    let old_identity = identity(kind, &document)?;
-    apply_tokens(kind, &mut document, &refreshed, now)?;
-    if identity(kind, &document)? != old_identity {
+    if renewal_identity_conflicts(kind, &old_identity, &refreshed) {
         return Err(auth_error(
             "The renewed session belongs to a different account. Reconnect this account.",
         ));
     }
-    let parsed = parse_credentials(kind, &document)?;
     let store = store.clone();
     let id = record.id.clone();
-    let replacement = uc_core::load_blocking(move || {
-        if snapshot.replace(&document).map_err(|_| account_error())? {
-            tracing::info!(target: "account_session", account = %id, "renewal_saved");
-            return Ok(None);
+    uc_core::load_blocking(move || {
+        let current_session = || {
+            let current = store.credentials(&id).map_err(|_| account_error())?;
+            if account_id(kind, &identity(kind, &current)?) != id {
+                return Err(auth_error(
+                    "The saved session belongs to a different account. Reconnect this account.",
+                ));
+            }
+            parse_credentials(kind, &current)
+        };
+        if let Some(rotated) = refreshed["refresh_token"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+        {
+            let field = match kind {
+                ProviderKind::Claude => &mut document["claudeAiOauth"]["refreshToken"],
+                ProviderKind::Codex => &mut document["tokens"]["refresh_token"],
+            };
+            if field.as_str() != Some(rotated) {
+                *field = json!(rotated);
+                let Some(saved) = save_rotation(&refusal_key, snapshot, document.clone())? else {
+                    return current_session();
+                };
+                snapshot = saved;
+            }
         }
-        tracing::info!(target: "account_session", account = %id, "renewal_superseded");
-        let current = store.credentials(&id).map_err(|_| account_error())?;
-        if account_id(kind, &identity(kind, &current)?) != id {
+        apply_tokens(kind, &mut document, &refreshed, now)?;
+        if identity(kind, &document)? != old_identity {
             return Err(auth_error(
-                "The saved session belongs to a different account. Reconnect this account.",
+                "The renewed session belongs to a different account. Reconnect this account.",
             ));
         }
-        parse_credentials(kind, &current).map(Some)
+        document["_usageControl"]["renewedAt"] = json!(now.timestamp());
+        let parsed = parse_credentials(kind, &document)?;
+        if snapshot.replace(&document).map_err(|_| account_error())? {
+            tracing::info!(target: "account_session", account = %id, "renewal_saved");
+            return Ok(parsed);
+        }
+        tracing::info!(target: "account_session", account = %id, "renewal_superseded");
+        current_session()
     })
-    .await?;
-    Ok(replacement.unwrap_or(parsed))
+    .await
+}
+
+fn renewal_identity_conflicts(kind: ProviderKind, identity: &str, tokens: &Value) -> bool {
+    let Some((account, user_or_org)) = identity.split_once('|') else {
+        return true;
+    };
+    match kind {
+        ProviderKind::Claude => {
+            tokens["account"]["uuid"]
+                .as_str()
+                .is_some_and(|id| !id.eq_ignore_ascii_case(account))
+                || tokens["organization"]["uuid"]
+                    .as_str()
+                    .is_some_and(|id| !id.eq_ignore_ascii_case(user_or_org))
+        }
+        ProviderKind::Codex => ["id_token", "access_token"]
+            .into_iter()
+            .filter_map(|field| tokens[field].as_str().and_then(jwt_claims))
+            .any(|claims| {
+                let auth = &claims["https://api.openai.com/auth"];
+                auth["chatgpt_account_id"]
+                    .as_str()
+                    .is_some_and(|id| id != account)
+                    || auth["chatgpt_user_id"]
+                        .as_str()
+                        .or_else(|| auth["user_id"].as_str())
+                        .is_some_and(|id| id != user_or_org)
+            }),
+    }
 }
 
 fn renewal_error(status: u16, body: &[u8]) -> SimpleProviderError {
@@ -753,7 +852,15 @@ fn renewal_error(status: u16, body: &[u8]) -> SimpleProviderError {
         Some("refresh_token_reused") => {
             "This account session was already renewed elsewhere. Sign in again in Accounts."
         }
-        _ => fallback,
+        Some("invalid_grant" | "invalid_client" | "unauthorized_client" | "invalid_scope") => {
+            fallback
+        }
+        _ => {
+            return SimpleProviderError::new(
+                ErrorCategory::Http4xx,
+                "The login service is temporarily unavailable. Try again later.",
+            );
+        }
     };
     SimpleProviderError::new(ErrorCategory::AuthExpired, message)
 }
