@@ -108,7 +108,6 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security find-certificate -c "$name" -p "$keychain" > "$RUNNER_TEMP/signing.pem"
-          sudo security authorizationdb write com.apple.trust-settings.admin allow
           sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/signing.pem"
           rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/signing.pem"
           identity="$(security find-identity -v -p codesigning "$keychain" | awk -v n="\"$name\"" 'index($0, n) {print $2; exit}')"
