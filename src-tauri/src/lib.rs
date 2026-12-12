@@ -209,8 +209,10 @@ pub fn run() -> anyhow::Result<()> {
             #[cfg(target_os = "linux")]
             {
                 use gdk::prelude::*;
-                let wayland = gdk::Display::default().is_some_and(|display| display.type_().name() == "GdkWaylandDisplay");
-                app.manage(WaylandDisplay(wayland));
+                let native = gdk::Display::default().is_some_and(|display| display.type_().name() == "GdkWaylandDisplay");
+                let session = std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
+                    || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
+                app.manage(WaylandDisplay(native || session));
             }
             app.manage(PopupAnchor::default());
             app.manage(PopupClicks::default());
@@ -658,6 +660,10 @@ fn linux_popup_work_area(mut area: PhysicalRect<i32, u32>, scale: f64) -> Physic
     area
 }
 
+/// Whether the session is Wayland, whichever backend the app itself runs on. Under XWayland the X
+/// server sees the pointer only over X11 windows, so a click on the shell's panel reads wherever the
+/// pointer last left one: the popup opened at that stale spot, often the screen's left edge
+/// (12/12/2026). Native Wayland reports no pointer at all.
 #[cfg(target_os = "linux")]
 struct WaylandDisplay(bool);
 
@@ -677,8 +683,7 @@ fn linux_panel_anchor(window: &tauri::WebviewWindow) -> Option<PhysicalRect<i32,
 
 #[cfg(any(target_os = "linux", test))]
 fn panel_pointer(x: f64, y: f64, wayland: bool) -> Option<PhysicalPosition<i32>> {
-    (!(wayland && x == 0.0 && y == 0.0))
-        .then(|| PhysicalPosition::new(x.round() as i32, y.round() as i32))
+    (!wayland).then(|| PhysicalPosition::new(x.round() as i32, y.round() as i32))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -1128,6 +1133,11 @@ mod tests {
             PhysicalPosition::new(899, 20)
         );
         assert!(panel_pointer(0.0, 0.0, false).is_some());
+        // A stale XWayland reading from the screen's left side must not move the popup there.
+        assert_eq!(
+            panel_anchor(area, panel_pointer(14.0, 37.0, true)).position,
+            PhysicalPosition::new(899, 20)
+        );
     }
 
     #[test]
