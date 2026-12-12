@@ -1053,6 +1053,365 @@ fn billing_codex_document(account: &str, plan: &str) -> Value {
     }})
 }
 
+const BILLING_ACCOUNT: &str = "00000000-0000-4000-8000-000000000051";
+const OTHER_ACCOUNT: &str = "00000000-0000-4000-8000-000000000052";
+
+struct CodexBillingHttp {
+    billing: Option<HttpResponse>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl HttpClient for CodexBillingHttp {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        assert_eq!(request.method, "GET");
+        for header in [
+            ("Authorization", "Bearer fixture"),
+            ("ChatGPT-Account-Id", BILLING_ACCOUNT),
+        ] {
+            assert!(
+                request
+                    .headers
+                    .contains(&(header.0.into(), header.1.into()))
+            );
+        }
+        match request.url.as_str() {
+            "https://chatgpt.com/backend-api/wham/usage" => Ok(response(
+                200,
+                json!({"account_id":BILLING_ACCOUNT,"plan_type":"prolite","rate_limit":{"primary_window":{"used_percent":23}}}),
+            )),
+            "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27" => {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.billing.clone().ok_or(HttpError::Timeout)
+            }
+            url => panic!("unexpected endpoint: {url}"),
+        }
+    }
+}
+
+fn codex_billing_setup(
+    billing: Option<HttpResponse>,
+) -> (
+    tempfile::TempDir,
+    LocalProvider,
+    uc_providers::BillingPeriods,
+    Arc<CodexBillingHttp>,
+) {
+    let client = Arc::new(CodexBillingHttp {
+        billing,
+        calls: Default::default(),
+    });
+    let (directory, provider) = setup(
+        ProviderKind::Codex,
+        billing_codex_document(BILLING_ACCOUNT, "prolite"),
+        client.clone(),
+    );
+    let periods = uc_providers::BillingPeriods::new(directory.path().join("billing"));
+    (
+        directory,
+        provider.with_billing_periods(periods.clone()),
+        periods,
+        client,
+    )
+}
+
+fn codex_entitlement(account: &str, renewal: chrono::DateTime<Utc>) -> Value {
+    json!({
+        "account":{"account_id":account,"plan_type":"prolite"},
+        "entitlement":{
+            "has_active_subscription":true,
+            "cancels_at":null,
+            "renews_at":renewal.to_rfc3339(),
+            "expires_at":(renewal + chrono::Duration::hours(6)).to_rfc3339()
+        }
+    })
+}
+
+#[tokio::test]
+async fn codex_checks_the_matching_paid_period_and_reuses_it_for_thirty_minutes() {
+    let renewal = now() + chrono::Duration::days(10) + chrono::Duration::hours(8);
+    let cancellation = renewal - chrono::Duration::days(1);
+    for (cancel, renew, ends_at) in [
+        (None, Some(renewal), renewal),
+        (Some(cancellation), Some(renewal), cancellation),
+        (None, None, renewal + chrono::Duration::hours(6)),
+    ] {
+        let mut row = codex_entitlement(BILLING_ACCOUNT, renewal);
+        row["entitlement"]["cancels_at"] = json!(cancel);
+        row["entitlement"]["renews_at"] = json!(renew);
+        let other = codex_entitlement(OTHER_ACCOUNT, renewal + chrono::Duration::days(5));
+        let (_directory, mut provider, periods, client) = codex_billing_setup(Some(response(
+            200,
+            json!({"accounts":{"default":other,(OTHER_ACCOUNT):other,(BILLING_ACCOUNT):row}}),
+        )));
+        for (minutes, checked, calls) in [(0, 0, 1), (29, 0, 1), (30, 30, 2)] {
+            let current = now() + chrono::Duration::minutes(minutes);
+            provider = provider.with_clock(fixed_clock(current));
+            let snapshot = provider.refresh(RefreshContext::scheduled()).await;
+            let expected = Some(uc_core::PlanTerm::Stated {
+                ends_at,
+                checked_at: Some(now() + chrono::Duration::minutes(checked)),
+            });
+            assert_eq!(snapshot.plan_term, expected);
+            assert_eq!(
+                periods.peek_for("codex", BILLING_ACCOUNT, current),
+                expected
+            );
+            assert_eq!(periods.peek_for("codex", OTHER_ACCOUNT, current), None);
+            assert_eq!(
+                client.calls.load(std::sync::atomic::Ordering::SeqCst),
+                calls
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_corrects_recent_legacy_expiry_and_keeps_the_renewal_after_a_login_refresh() {
+    let renewal = now() + chrono::Duration::days(10);
+    let expiry = renewal + chrono::Duration::hours(6);
+    let row = codex_entitlement(BILLING_ACCOUNT, renewal);
+    let (directory, provider, periods, client) = codex_billing_setup(Some(response(
+        200,
+        json!({"accounts":{(BILLING_ACCOUNT):row}}),
+    )));
+    periods
+        .save_from(
+            "codex",
+            BILLING_ACCOUNT,
+            "Pro 5x",
+            Some(expiry),
+            now() - chrono::Duration::minutes(1),
+            "sync",
+        )
+        .unwrap();
+    let first = provider.refresh(RefreshContext::scheduled()).await;
+    assert_eq!(
+        first.plan_term,
+        Some(uc_core::PlanTerm::Stated {
+            ends_at: renewal,
+            checked_at: Some(now()),
+        })
+    );
+    let later = now() + chrono::Duration::minutes(2);
+    let mut document = billing_codex_document(BILLING_ACCOUNT, "prolite");
+    let claims = json!({"https://api.openai.com/auth":{
+        "chatgpt_account_id":BILLING_ACCOUNT,
+        "chatgpt_plan_type":"prolite",
+        "chatgpt_subscription_last_checked":later,
+        "chatgpt_subscription_active_until":expiry,
+    }});
+    document["tokens"]["id_token"] = json!(format!(
+        "header.{}.signature",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+    ));
+    std::fs::write(
+        directory.path().join("credentials.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+    let second = provider
+        .with_clock(fixed_clock(later))
+        .refresh(RefreshContext::scheduled())
+        .await;
+    assert_eq!(second.plan_term, first.plan_term);
+    assert_eq!(client.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn codex_never_attaches_a_period_to_another_workspaces_usage() {
+    let client = fake(
+        200,
+        json!({"account_id":OTHER_ACCOUNT,"plan_type":"prolite",
+        "rate_limit":{"primary_window":{"used_percent":23}}}),
+    );
+    let (directory, provider) = setup(
+        ProviderKind::Codex,
+        billing_codex_document(BILLING_ACCOUNT, "prolite"),
+        client.clone(),
+    );
+    let periods = uc_providers::BillingPeriods::new(directory.path().join("billing"));
+    periods
+        .save_from(
+            "codex",
+            BILLING_ACCOUNT,
+            "Pro 5x",
+            Some(now() + chrono::Duration::days(7)),
+            now(),
+            "browser",
+        )
+        .unwrap();
+    let snapshot = provider
+        .with_billing_periods(periods)
+        .refresh(RefreshContext::scheduled())
+        .await;
+    assert_eq!(snapshot.plan_term, None);
+    assert_eq!(client.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn codex_rejects_unverified_billing_without_losing_usage() {
+    for (key, field, value) in [
+        (OTHER_ACCOUNT, "/account/account_id", json!(OTHER_ACCOUNT)),
+        (BILLING_ACCOUNT, "/account/account_id", json!(OTHER_ACCOUNT)),
+        (BILLING_ACCOUNT, "/account/plan_type", json!("plus")),
+        (
+            BILLING_ACCOUNT,
+            "/entitlement/has_active_subscription",
+            json!(false),
+        ),
+        (BILLING_ACCOUNT, "/entitlement/renews_at", json!("invalid")),
+        (BILLING_ACCOUNT, "/entitlement/renews_at", json!(now())),
+    ] {
+        let mut row = codex_entitlement(BILLING_ACCOUNT, now() + chrono::Duration::days(5));
+        *row.pointer_mut(field).unwrap() = value;
+        let (_directory, provider, periods, client) = codex_billing_setup(Some(response(
+            200,
+            json!({"accounts":{"default":row,(key):row}}),
+        )));
+        let snapshot = provider.refresh(RefreshContext::scheduled()).await;
+        assert_eq!(client.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(snapshot.plan_term, None);
+        assert_eq!(periods.peek_for("codex", BILLING_ACCOUNT, now()), None);
+        assert_eq!(progress(&snapshot.lines, "Session").used, 23.0);
+    }
+}
+
+#[tokio::test]
+async fn codex_retries_unavailable_billing_without_losing_a_confirmed_period() {
+    for billing in [None, Some(response(403, json!({})))] {
+        let (_directory, mut provider, periods, client) = codex_billing_setup(billing);
+        let checked = now() - chrono::Duration::days(1);
+        let end = now() + chrono::Duration::days(7);
+        periods
+            .save_from(
+                "codex",
+                BILLING_ACCOUNT,
+                "Pro 5x",
+                Some(end),
+                checked,
+                "browser",
+            )
+            .unwrap();
+        for (minutes, calls) in [(0, 1), (4, 1), (5, 2)] {
+            provider = provider.with_clock(fixed_clock(now() + chrono::Duration::minutes(minutes)));
+            let snapshot = provider.refresh(RefreshContext::scheduled()).await;
+            assert_eq!(snapshot.error_category, None);
+            assert_eq!(progress(&snapshot.lines, "Session").used, 23.0);
+            assert_eq!(
+                snapshot.plan_term,
+                Some(uc_core::PlanTerm::Stated {
+                    ends_at: end,
+                    checked_at: Some(checked),
+                })
+            );
+            assert_eq!(
+                client.calls.load(std::sync::atomic::Ordering::SeqCst),
+                calls
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_uses_the_live_period_when_the_previous_store_cannot_be_read() {
+    let renewal = now() + chrono::Duration::days(7);
+    let row = codex_entitlement(BILLING_ACCOUNT, renewal);
+    for damaged in ["credentials", "revocations/credentials"] {
+        let (directory, mut provider, periods, client) = codex_billing_setup(Some(response(
+            200,
+            json!({"accounts":{(BILLING_ACCOUNT):row}}),
+        )));
+        let earlier = now() - chrono::Duration::days(1);
+        if damaged == "credentials" {
+            periods
+                .save_from(
+                    "codex",
+                    BILLING_ACCOUNT,
+                    "Pro 5x",
+                    Some(renewal),
+                    earlier,
+                    "browser",
+                )
+                .unwrap();
+        } else {
+            periods.invalidate_for("codex", BILLING_ACCOUNT).unwrap();
+        }
+        let entry = std::fs::read_dir(directory.path().join("billing").join(damaged))
+            .unwrap()
+            .flatten()
+            .map(|file| file.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "bin"))
+            .unwrap();
+        std::fs::write(&entry, b"unreadable").unwrap();
+        for minutes in [0, 10] {
+            provider = provider.with_clock(fixed_clock(now() + chrono::Duration::minutes(minutes)));
+            let snapshot = provider.refresh(RefreshContext::scheduled()).await;
+            assert_eq!(
+                snapshot.plan_term,
+                Some(uc_core::PlanTerm::Stated {
+                    ends_at: renewal,
+                    checked_at: Some(now()),
+                })
+            );
+        }
+        assert_eq!(client.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read(entry).unwrap(), b"unreadable");
+    }
+}
+
+#[tokio::test]
+async fn a_codex_billing_rate_limit_does_not_pause_quota_updates() {
+    let mut limited = response(429, json!({}));
+    limited.headers.insert("retry-after".into(), "1200".into());
+    let (_directory, mut provider, _periods, client) = codex_billing_setup(Some(limited));
+    for (minutes, calls) in [(0, 1), (10, 1), (20, 2)] {
+        provider = provider.with_clock(fixed_clock(now() + chrono::Duration::minutes(minutes)));
+        let snapshot = provider.refresh(RefreshContext::scheduled()).await;
+        assert_eq!(snapshot.plan_term, None);
+        assert_eq!(progress(&snapshot.lines, "Session").used, 23.0);
+        assert_eq!(
+            client.calls.load(std::sync::atomic::Ordering::SeqCst),
+            calls
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_codex_usage_read_cannot_revoke_billing_from_a_newer_plan() {
+    for stale_plan in ["free", "plus"] {
+        let (directory, provider) = setup(
+            ProviderKind::Codex,
+            billing_codex_document(BILLING_ACCOUNT, stale_plan),
+            fake(429, json!({})),
+        );
+        let periods = uc_providers::BillingPeriods::new(directory.path().join("billing"));
+        let end = now() + chrono::Duration::days(7);
+        periods
+            .save_from(
+                "codex",
+                BILLING_ACCOUNT,
+                "Pro 5x",
+                Some(end),
+                now(),
+                "browser",
+            )
+            .unwrap();
+        let snapshot = provider
+            .with_billing_periods(periods.clone())
+            .refresh(RefreshContext::scheduled())
+            .await;
+        assert_eq!(snapshot.error_category, Some(ErrorCategory::RateLimited));
+        assert_eq!(
+            periods.peek_for("codex", BILLING_ACCOUNT, now()),
+            Some(uc_core::PlanTerm::Stated {
+                ends_at: end,
+                checked_at: Some(now()),
+            })
+        );
+    }
+}
+
 #[tokio::test]
 async fn codex_browser_billing_matches_the_current_account_and_live_plan() {
     let account = "00000000-0000-4000-8000-000000000021";

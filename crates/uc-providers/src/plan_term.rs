@@ -15,6 +15,189 @@ const PROFILE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROFILE_RECHECK: chrono::Duration = chrono::Duration::minutes(5);
 const PROFILE_RETRY: chrono::Duration = chrono::Duration::minutes(1);
 pub(crate) const TERM_RECHECK: chrono::Duration = chrono::Duration::hours(1);
+const CODEX_RECHECK: chrono::Duration = chrono::Duration::minutes(30);
+const CODEX_RETRY: chrono::Duration = chrono::Duration::minutes(5);
+const CODEX_TIMEOUT: Duration = Duration::from_secs(4);
+const CODEX_BILLING_URL: &str = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27";
+
+#[derive(Default)]
+pub(crate) struct CodexBilling {
+    last: tokio::sync::Mutex<Option<CodexCheck>>,
+}
+
+struct CodexCheck {
+    account: String,
+    plan: String,
+    retry_at: DateTime<Utc>,
+    unsaved: Option<PlanTerm>,
+    inactive_at: Option<DateTime<Utc>>,
+}
+
+enum CodexPeriod {
+    Active(DateTime<Utc>),
+    Inactive,
+}
+
+fn codex_period(
+    data: &Value,
+    account: &str,
+    plan: &str,
+    now: DateTime<Utc>,
+) -> Option<CodexPeriod> {
+    let accounts = data["accounts"]
+        .as_object()
+        .filter(|rows| rows.len() <= 33)?;
+    let row = accounts.get(account)?;
+    let identity = &row["account"];
+    if !identity["account_id"].is_null()
+        && organization_uuid_value(identity["account_id"].as_str()?)? != account
+    {
+        return None;
+    }
+    let reported = crate::mapping::codex_plan(identity["plan_type"].as_str()?)?;
+    let details = &row["entitlement"];
+    if !details["has_active_subscription"].as_bool()? || reported == "Free" {
+        return Some(CodexPeriod::Inactive);
+    }
+    if reported != plan {
+        return None;
+    }
+    let end = BillingPeriods::codex_period_end(details)?;
+    Some(if end > now {
+        CodexPeriod::Active(end)
+    } else {
+        CodexPeriod::Inactive
+    })
+}
+
+async fn request_codex_period(
+    http: &SharedHttpClient,
+    token: &str,
+    account: &str,
+    plan: &str,
+    now: DateTime<Utc>,
+) -> Result<CodexPeriod, chrono::Duration> {
+    let request = HttpRequest::get(CODEX_BILLING_URL)
+        .bearer(token)
+        .header("ChatGPT-Account-Id", account)
+        .header("Accept", "application/json")
+        .max_response_bytes(2 * 1024 * 1024)
+        .timeout(CODEX_TIMEOUT);
+    let response = tokio::time::timeout(CODEX_TIMEOUT, http.send(request))
+        .await
+        .map_err(|_| CODEX_RETRY)?
+        .map_err(|_| CODEX_RETRY)?;
+    if !response.is_success() {
+        let seconds = response
+            .header("retry-after")
+            .and_then(|raw| raw.parse::<i64>().ok())
+            .unwrap_or_default()
+            .clamp(CODEX_RETRY.num_seconds(), 86400);
+        return Err(chrono::Duration::seconds(seconds));
+    }
+    let data = response.json().map_err(|_| CODEX_RETRY)?;
+    codex_period(&data, account, plan, now).ok_or(CODEX_RETRY)
+}
+
+impl CodexBilling {
+    pub(crate) async fn term(
+        &self,
+        periods: BillingPeriods,
+        credentials: &crate::credentials::Credentials,
+        plan: &str,
+        now: DateTime<Utc>,
+        live: Option<&SharedHttpClient>,
+        signed: Option<PlanTerm>,
+    ) -> Option<PlanTerm> {
+        let Some(account) = credentials.billing_account_id.as_deref() else {
+            return signed;
+        };
+        let mut last = self.last.lock().await;
+        let (store, id, tier) = (periods.clone(), account.to_owned(), plan.to_owned());
+        let (cached, verified) =
+            uc_core::load_blocking(move || store.cached_codex_term(&id, &tier, now)).await;
+        if last
+            .as_ref()
+            .is_some_and(|entry| entry.account != account || entry.plan != plan)
+        {
+            if live.is_none() {
+                return cached.or(signed);
+            }
+            *last = None;
+        }
+        let entry = last.get_or_insert_with(|| CodexCheck {
+            account: account.into(),
+            plan: plan.into(),
+            retry_at: now,
+            unsaved: None,
+            inactive_at: None,
+        });
+        let unsaved = entry.unsaved.clone().filter(|term| {
+            matches!(term, PlanTerm::Stated {ends_at, checked_at: Some(at)} if *ends_at > now && *at <= now)
+        });
+        let recent = verified
+            || matches!(&unsaved, Some(PlanTerm::Stated {checked_at: Some(at), ..}) if now - *at < CODEX_RECHECK);
+        let missing = cached.is_none();
+        let stored = crate::newest_confirmed_term(cached, unsaved);
+        let fallback = stored.or(signed).filter(|term| match term {
+            PlanTerm::Stated {
+                checked_at: Some(at),
+                ..
+            } => entry.inactive_at.is_none_or(|removed| *at > removed),
+            _ => false,
+        });
+        let Some(http) = live else {
+            return fallback;
+        };
+        if !paid_plan_for("codex", plan) {
+            if plan.eq_ignore_ascii_case("free") {
+                let id = account.to_owned();
+                let _ =
+                    uc_core::load_blocking(move || periods.invalidate_for_at("codex", &id, now))
+                        .await;
+            }
+            return None;
+        }
+        if recent || now < entry.retry_at {
+            return fallback;
+        }
+        let (id, tier) = (account.to_owned(), plan.to_owned());
+        match request_codex_period(http, &credentials.access_token, account, plan, now).await {
+            Ok(CodexPeriod::Active(end)) => {
+                let term = PlanTerm::Stated {
+                    ends_at: end,
+                    checked_at: Some(now),
+                };
+                let saved = uc_core::load_blocking(move || {
+                    periods.save_from("codex", &id, &tier, Some(end), now, "codex-oauth")
+                })
+                .await;
+                entry.unsaved = saved.is_err().then(|| term.clone());
+                entry.inactive_at = None;
+                Some(term)
+            }
+            Ok(CodexPeriod::Inactive) => {
+                entry.unsaved = None;
+                entry.inactive_at = Some(now);
+                entry.retry_at = now + CODEX_RETRY;
+                let _ =
+                    uc_core::load_blocking(move || periods.invalidate_for_at("codex", &id, now))
+                        .await;
+                None
+            }
+            Err(retry) => {
+                entry.retry_at = now + retry;
+                if missing {
+                    let _ = uc_core::load_blocking(move || {
+                        periods.get_for("codex", &id, Some(&tier), now)
+                    })
+                    .await;
+                }
+                fallback
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct BillingPeriods {
@@ -23,6 +206,14 @@ pub struct BillingPeriods {
 }
 
 impl BillingPeriods {
+    pub fn codex_period_end(details: &Value) -> Option<DateTime<Utc>> {
+        ["cancels_at", "renews_at", "expires_at"]
+            .into_iter()
+            .map(|field| &details[field])
+            .find(|value| !value.is_null())
+            .and_then(billing_timestamp)
+    }
+
     pub fn plan(raw: &str, tier: Option<&str>) -> Option<String> {
         paid_plan(raw, tier)
     }
@@ -238,9 +429,10 @@ impl BillingPeriods {
         let _lock = self.store.renewal_lock(&id).ok()?;
         let confirmations = self.confirmations(provider, &account_uuid).ok()?;
         if !confirmations.is_empty()
-            && confirmations
-                .values()
-                .all(|evidence| evidence["plan"].as_str() != Some(plan))
+            && confirmations.values().all(|evidence| {
+                evidence["plan"].as_str() != Some(plan)
+                    && billing_timestamp(&evidence["observedAt"]).is_some_and(|at| at <= now)
+            })
         {
             let _ = self.record_revocation(provider, &account_uuid, now);
             let _ = self.remove(&id);
@@ -251,6 +443,26 @@ impl BillingPeriods {
                 .filter(|evidence| evidence["plan"].as_str() == Some(plan)),
             now,
         )
+    }
+
+    pub(crate) fn cached_codex_term(
+        &self,
+        account: &str,
+        plan: &str,
+        now: DateTime<Utc>,
+    ) -> (Option<PlanTerm>, bool) {
+        let Ok(confirmations) = self.confirmations("codex", account) else {
+            return (None, false);
+        };
+        let term = latest_billing_term(
+            confirmations.values().filter(|entry| entry["plan"] == plan),
+            now,
+        );
+        let verified = confirmations.get("codex-oauth").is_some_and(|entry| {
+            entry["plan"] == plan
+                && matches!(evidence_term(entry, now), Some(PlanTerm::Stated { checked_at: Some(at), .. }) if now - at < CODEX_RECHECK)
+        });
+        (term, verified)
     }
 
     pub fn peek_for(
@@ -671,6 +883,9 @@ pub(crate) fn from_document(kind: ProviderKind, document: &Value) -> Option<Plan
         .as_str()
         .and_then(jwt_claims)?;
     let auth = &claims["https://api.openai.com/auth"];
+    if !auth["chatgpt_account_id"].is_null() && codex_billing_account(document).is_none() {
+        return None;
+    }
     if auth["chatgpt_plan_type"]
         .as_str()
         .is_some_and(|plan| plan.eq_ignore_ascii_case("free"))
@@ -746,7 +961,9 @@ impl ProfileSubscription {
             return None;
         }
         Some(PlanTerm::MonthlyFrom {
-            started_at: self.started_at.filter(|started| *started <= self.checked_at)?,
+            started_at: self
+                .started_at
+                .filter(|started| *started <= self.checked_at)?,
             checked_at: Some(self.checked_at),
         })
     }

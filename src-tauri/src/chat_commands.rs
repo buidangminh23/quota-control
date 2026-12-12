@@ -344,9 +344,10 @@ fn billing_end(provider: &str, details: &Value) -> Option<chrono::DateTime<Utc>>
     {
         return None;
     }
-    let field = if provider == "codex" {
-        "expires_at"
-    } else if details["plan_ending_at"].is_null() {
+    if provider == "codex" {
+        return uc_providers::BillingPeriods::codex_period_end(details);
+    }
+    let field = if details["plan_ending_at"].is_null() {
         "next_charge_at"
     } else {
         "plan_ending_at"
@@ -607,7 +608,13 @@ if (uuid === 'default') continue;
 if (!/^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$/i.test(uuid) || uuid === '00000000-0000-0000-0000-000000000000') {{ window[key] = {{state: 'failed', stage: 'account_id_schema', accountCount}}; return; }}
 if (typeof value?.account?.plan_type !== 'string') {{ window[key] = {{state: 'failed', stage: 'account_plan_schema', accountCount}}; return; }}
 if (typeof value?.entitlement?.has_active_subscription !== 'boolean') {{ window[key] = {{state: 'failed', stage: 'account_subscription_schema', accountCount}}; return; }}
-rows.push({{uuid, planType: value.account.plan_type, tier: null, status: 200, details: {{status: value.entitlement.has_active_subscription ? 'active' : 'inactive', expires_at: value.entitlement.expires_at ?? null}}}});
+const details = {{
+status: value.entitlement.has_active_subscription ? 'active' : 'inactive',
+cancels_at: value.entitlement.cancels_at ?? null,
+renews_at: value.entitlement.renews_at ?? null,
+expires_at: value.entitlement.expires_at ?? null
+}};
+rows.push({{uuid, planType: value.account.plan_type, tier: null, status: 200, details}});
 }}
 window[key] = {{state: 'ready', stage: 'ready', accountCount, organizations: rows}};
 }} catch {{ window[key] = {{state: 'failed', stage, accountCount}}; }}
@@ -2067,6 +2074,46 @@ mod tests {
             "uuid":account,"planType":if provider == "claude" { "claude_max" } else { "prolite" },
             "tier":null,"status":200,"details":{"status":"active","next_charge_at":end.to_rfc3339(),"expires_at":end.to_rfc3339()}
         }]})).unwrap()
+    }
+
+    #[test]
+    fn codex_browser_billing_tracks_the_paid_period_before_access_expires() {
+        let temporary = tempfile::tempdir().unwrap();
+        let periods = uc_providers::BillingPeriods::new(temporary.path());
+        let account = "00000000-0000-4000-8000-000000000001";
+        let renewal = "2027-02-10T15:00:00Z"
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap();
+        let expiry = renewal + chrono::Duration::hours(6);
+        let cancellation = renewal - chrono::Duration::days(1);
+        let now = renewal - chrono::Duration::days(7);
+        let mut read = paid_read("codex", account, expiry);
+        let details = read.organizations[0].details.as_mut().unwrap();
+        details["cancels_at"] = Value::Null;
+        details["renews_at"] = serde_json::json!(renewal);
+        store_chrome_billing(&periods, "codex", vec![read], now).unwrap();
+        assert_eq!(
+            periods.get_for("codex", account, Some("Pro 5x"), now),
+            Some(uc_core::PlanTerm::Stated {
+                ends_at: renewal,
+                checked_at: Some(now),
+            })
+        );
+        assert_eq!(periods.peek_for("codex", account, renewal), None);
+
+        let mut details = serde_json::json!({
+            "status": "active", "cancels_at": cancellation, "renews_at": renewal, "expires_at": expiry
+        });
+        assert_eq!(billing_end("codex", &details), Some(cancellation));
+        details["cancels_at"] = serde_json::json!("invalid");
+        assert_eq!(billing_end("codex", &details), None);
+        details["cancels_at"] = Value::Null;
+        details["renews_at"] = serde_json::json!("invalid");
+        assert_eq!(billing_end("codex", &details), None);
+        details["renews_at"] = Value::Null;
+        assert_eq!(billing_end("codex", &details), Some(expiry));
+        details["status"] = serde_json::json!("inactive");
+        assert_eq!(billing_end("codex", &details), None);
     }
 
     #[test]

@@ -83,8 +83,9 @@ A desktop with system tray support is recommended. If FUSE is unavailable, run `
 - Claude, Codex, Cursor, Copilot and many other AI services in one dashboard.
 - Account limits, credits and reset countdowns, depending on what each service exposes.
 - Failed reads retry when their backoff ends. A window awaiting reset confirmation does not hide other valid limits or credits on the same account. Unconfirmed or expired readings show no current value until a successful refresh; passing a reset never invents a full balance.
-- Live subscription names update independently of quota failures. Card headers show renewal or paid-through dates explicitly confirmed by the provider, with the original verification time. Historical signup dates, invoice attempts, inactive plans and unverified estimates never set the paid period.
-- Claude and Codex/ChatGPT Billing connect automatically at startup and after sign-in, using a saved official web session or the existing signed-in Chrome Default profile with remote debugging enabled. There is no separate Billing button or sign-in. Missing dates retry automatically with a delay capped at five minutes; confirmed dates refresh every five minutes. The approved Chrome connection is shared across providers and refreshes while it remains available. Only encrypted period metadata matched to the connected account and current plan is retained. Switching browser accounts or a temporary connection failure preserves each account's confirmed date until it expires or the provider confirms a cancellation, Free plan or revised period. Chrome must be running with its debugging connection available; other integrations use their own explicit API period when available.
+- Card headers show when the current paid period ends. The countdown in a quota row tracks that limit's separate reset schedule.
+- Codex checks the matching ChatGPT account and plan using the existing Codex sign-in. A scheduled cancellation takes priority over renewal. The access expiry is a fallback when neither date is supplied. The app rechecks after 30 minutes or when the period ends. Temporary failures leave confirmed, unexpired dates intact and retry after five minutes or the service's longer retry interval.
+- Saved web sessions and an existing browser connection can also confirm Claude and Codex billing. Claude shows a monthly estimate marked with `~` when only the active subscription's start date is available. That estimate may differ from the billing date after a plan change.
 - Local token history and estimated API-equivalent costs, separate from subscription charges.
 - Quota notifications, a global shortcut and automatic updates.
 - Dynamic Island and desktop widgets on macOS.
@@ -147,7 +148,7 @@ Use the operating system's scheduler, such as Windows Task Scheduler or a macOS 
 
 Preferences merge by field revision, with a stable device ID resolving concurrent edits to the same field. Provider visibility is stored per provider and applied only to providers known on the receiving device. Explicit removals carry tombstones so an older offline copy cannot restore them. Imported billing retains the provider's original observation time and is applied only to the exact locally connected account with a recently confirmed matching plan. Newer confirmed billing changes and cancellation records take precedence over older dates. Running apps reload imported preferences and account metadata automatically.
 
-OAuth sessions, API keys, browser profiles and permissions, native OS registrations, and local token history remain on their original device. An account received without local credentials appears as requiring sign-in. Each device continues collecting its own billing through its locally authorized browser connection; synchronization does not copy or grant browser access.
+OAuth sessions, API keys, browser profiles and permissions, native OS registrations, and local token history remain on their original device. An account received without local credentials appears as requiring sign-in. Each device uses its own authorized sessions to confirm billing.
 
 ## Development
 

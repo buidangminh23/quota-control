@@ -13,6 +13,7 @@ const WEEK_MS: i64 = 604_800_000;
 pub struct MappedUsage {
     pub plan: Option<String>,
     pub lines: Vec<MetricLine>,
+    pub(crate) account_id: Option<String>,
 }
 
 pub(crate) fn reset_credit_expiries(
@@ -271,7 +272,11 @@ fn map_claude(body: &Value) -> Result<MappedUsage, SimpleProviderError> {
             None => return Err(invalid()),
         }
     }
-    Ok(MappedUsage { plan: None, lines })
+    Ok(MappedUsage {
+        plan: None,
+        lines,
+        account_id: None,
+    })
 }
 
 fn append_codex_windows(
@@ -422,5 +427,9 @@ fn map_codex(
         Some(value) => codex_plan(value.as_str().ok_or_else(invalid)?),
         None => None,
     };
-    Ok(MappedUsage { plan, lines })
+    Ok(MappedUsage {
+        plan,
+        lines,
+        account_id: body["account_id"].as_str().map(str::to_owned),
+    })
 }

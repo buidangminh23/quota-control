@@ -70,6 +70,7 @@ pub struct LocalProvider {
     cooldown: tokio::sync::Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     cli: Option<CliBinding>,
     profile_term: plan_term::ProfileTerm,
+    codex_billing: plan_term::CodexBilling,
     billing_periods: Option<BillingPeriods>,
 }
 
@@ -113,6 +114,7 @@ impl LocalProvider {
             cooldown: tokio::sync::Mutex::new(None),
             cli: None,
             profile_term: Default::default(),
+            codex_billing: Default::default(),
             billing_periods: None,
         }
     }
@@ -146,13 +148,22 @@ impl LocalProvider {
     async fn codex_billing_term(
         &self,
         credentials: &credentials::Credentials,
-        live_plan: Option<&str>,
+        plan: Option<&str>,
         now: chrono::DateTime<chrono::Utc>,
+        live: bool,
     ) -> Option<uc_core::PlanTerm> {
-        let periods = self.billing_periods.clone()?;
-        let account = credentials.billing_account_id.clone()?;
-        let plan = live_plan.map(str::to_owned);
-        uc_core::load_blocking(move || periods.get_for("codex", &account, plan.as_deref(), now))
+        let signed = plan_term::confirmed_term(
+            credentials.plan_term.clone(),
+            credentials.plan.as_deref(),
+            plan,
+            now,
+        );
+        let Some(periods) = self.billing_periods.clone() else {
+            return signed;
+        };
+        let http = (live && self.endpoint == ProviderKind::Codex.endpoint()).then_some(&self.http);
+        self.codex_billing
+            .term(periods, credentials, plan?, now, http, signed)
             .await
     }
 
@@ -178,12 +189,9 @@ impl LocalProvider {
             return None;
         }
         let plan = credentials.plan.as_ref()?.clone();
-        let billing = self
-            .codex_billing_term(&credentials, Some(&plan), now)
-            .await;
-        let signed =
-            plan_term::confirmed_term(credentials.plan_term, Some(&plan), Some(&plan), now);
-        let term = newest_confirmed_term(signed, billing)?;
+        let term = self
+            .codex_billing_term(&credentials, Some(&plan), now, false)
+            .await?;
         Some((plan, term))
     }
 
@@ -402,19 +410,19 @@ impl LocalProvider {
         {
             line.expiries_at = expiries;
         }
+        let now = (self.clock)();
         let plan_term = if self.kind == ProviderKind::Claude {
             self.billing_term(subscription.as_ref(), now).await
+        } else if mapped.account_id.as_deref().is_some_and(|id| {
+            credentials
+                .billing_account_id
+                .as_deref()
+                .is_none_or(|account| !account.eq_ignore_ascii_case(id))
+        }) {
+            None
         } else {
-            let signed = plan_term::confirmed_term(
-                credentials.plan_term.take(),
-                credentials.plan.as_deref(),
-                mapped.plan.as_deref(),
-                now,
-            );
-            let billing = self
-                .codex_billing_term(&credentials, mapped.plan.as_deref(), now)
-                .await;
-            newest_confirmed_term(signed, billing)
+            self.codex_billing_term(&credentials, mapped.plan.as_deref(), now, true)
+                .await
         };
         let plan_checked_at = if self.kind == ProviderKind::Codex {
             mapped.plan.as_ref().map(|_| now)
