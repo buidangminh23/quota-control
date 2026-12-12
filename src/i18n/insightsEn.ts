@@ -7,7 +7,7 @@ const claudeEn: ClaudeResetMessages = {
   scopeEveryone: "All users",
   scopeAffected: "Affected users",
   scopePaid: "Paid plans",
-  plan: (plan) => ({ free: "Free", pro: "Pro", max: "Max", team: "Team", enterprise: "Enterprise" })[plan],
+  plan: (plan) => ({ free: "Free", pro: "Pro", max: "Max", ultra: "Ultra", team: "Team", enterprise: "Enterprise" })[plan],
   scopePlans: (plans) => `${plans} plans`,
   yourPlan: (plan, covered) => (covered ? `Your ${plan} plan: covered` : `Your ${plan} plan: not covered`),
   provisional: "Not reviewed",

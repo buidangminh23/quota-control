@@ -114,6 +114,7 @@ export interface DashboardMessages {
   planTermStatedNote(time: string, offset: string, checked: string | null): string;
   planTermEndedNote(time: string, offset: string): string;
   planTermEstimateNote(time: string, offset: string, started: string): string;
+  planTermBillingNote(paid: string, end: string, estimated: boolean): string;
 }
 
 export interface TotalSpendMessages {

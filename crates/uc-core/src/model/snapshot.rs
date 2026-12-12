@@ -1,6 +1,6 @@
 //! Port of upstream `ProviderSnapshot.swift`.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::metric::{BadgeLine, MetricLine};
@@ -29,6 +29,16 @@ pub enum PlanTerm {
         started_at: DateTime<Utc>,
         #[serde(rename = "checkedAt", default, skip_serializing_if = "Option::is_none")]
         checked_at: Option<DateTime<Utc>>,
+    },
+    #[serde(rename = "billingDay")]
+    BillingDay {
+        #[serde(rename = "paidOn")]
+        paid_on: NaiveDate,
+        #[serde(rename = "endsOn")]
+        ends_on: NaiveDate,
+        estimated: bool,
+        #[serde(rename = "checkedAt")]
+        checked_at: DateTime<Utc>,
     },
 }
 
@@ -203,6 +213,21 @@ mod tests {
             (
                 PlanTerm::MonthlyFrom { started_at, checked_at: None },
                 serde_json::json!({"basis": "monthlyFrom", "startedAt": "2026-07-31T03:40:09Z"}),
+            ),
+            (
+                PlanTerm::BillingDay {
+                    paid_on: NaiveDate::from_ymd_opt(2026, 9, 30).unwrap(),
+                    ends_on: NaiveDate::from_ymd_opt(2026, 10, 30).unwrap(),
+                    estimated: true,
+                    checked_at: Utc.with_ymd_and_hms(2026, 10, 1, 19, 30, 0).unwrap(),
+                },
+                serde_json::json!({
+                    "basis": "billingDay",
+                    "paidOn": "2026-09-30",
+                    "endsOn": "2026-10-30",
+                    "estimated": true,
+                    "checkedAt": "2026-10-01T19:30:00Z"
+                }),
             ),
         ] {
             let snapshot = ProviderSnapshot::make(&provider, None, Vec::new(), ends_at)

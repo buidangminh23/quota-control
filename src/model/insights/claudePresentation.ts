@@ -20,6 +20,7 @@ import {
   latestFor,
   latestForEveryone,
   openBanked,
+  PAID_PLANS,
   readScope,
   type ClaudePlan,
   type ClaudeReset,
@@ -30,7 +31,6 @@ import {
 import { excerpt, type CodexReset } from "./resets";
 import { dateText, numberText, percentText, shortDate } from "./text";
 
-const PAID_PLAN_COUNT = 4;
 const DAY_MS = 86_400_000;
 const COMPARE_ROWS: readonly CompareRow[] = ["resets", "average", "median", "longest", "sinceLast", "last30"];
 /**
@@ -90,7 +90,7 @@ export function scopeText(scope: string | null, text: ClaudeResetMessages): stri
     case "affected":
       return text.scopeAffected;
     case "plans":
-      return reading.plans.length === PAID_PLAN_COUNT ? text.scopePaid : text.scopePlans(reading.plans.map((plan) => text.plan(plan)).join(", "));
+      return reading.plans.length === PAID_PLANS.length && !reading.plans.includes("free") ? text.scopePaid : text.scopePlans(reading.plans.map((plan) => text.plan(plan)).join(", "));
     case "unknown":
       return scope;
   }

@@ -137,7 +137,8 @@ export type PlanTerm =
   /** The provider states when the period ends (ChatGPT's login carries it). */
   | { basis: "stated"; endsAt: string; checkedAt?: string }
   /** A monthly estimate from a verified paid subscription, bounded by its last confirmation. */
-  | { basis: "monthlyFrom"; startedAt: string; checkedAt?: string };
+  | { basis: "monthlyFrom"; startedAt: string; checkedAt?: string }
+  | { basis: "billingDay"; paidOn: string; endsOn: string; estimated: boolean; checkedAt: string };
 
 export interface QuotaReset {
   observedAt: string;

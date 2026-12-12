@@ -694,6 +694,14 @@ describe("the account header", () => {
     }
   });
 
+  it("carries a calendar date and warning boundary to native surfaces", () => {
+    const now = new Date("2026-10-10T01:00:00Z");
+    const term = { basis: "billingDay", paidOn: "2026-09-19", endsOn: "2026-10-19", estimated: true, checkedAt: now.toISOString() } as const;
+    expect(glancePlanTerm(term, now, "vi")).toEqual({
+      dateOnly: true, estimated: true, endsAt: "2026-10-18T17:00:00.000Z", soonAt: "2026-10-15T17:00:00.000Z", on: "T2 19/10",
+    });
+  });
+
   it("marks a fresh Claude monthly estimate as estimated on every native surface", () => {
     const now = new Date("2026-10-10T01:00:00Z");
     const previous = snapshots["claude@7c1e"]!;

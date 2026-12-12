@@ -3,6 +3,7 @@
  * monthly estimates remain readable for older payloads; account cards reject inferred periods.
  */
 import type { PlanTerm } from "@/lib/types";
+import { calendarDaysBetween, deviceTimeZone, instantOnDay } from "./timeZone";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
@@ -18,6 +19,7 @@ export interface PlanTermEnd {
   checkedAt: Date | null;
   /** The subscription start an estimate counts from. */
   startedAt: Date | null;
+  paidOn?: Date;
 }
 
 /** Time left in its largest whole unit; `due` once the stated end has passed. */
@@ -27,6 +29,13 @@ function dateOf(value: string | undefined): Date | null {
   if (!value) return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function billingDay(value: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const utc = dateOf(value);
+  if (!utc || utc.toISOString().slice(0, 10) !== value) return null;
+  return instantOnDay(utc.getTime() / DAY_MS, 0, 0, deviceTimeZone());
 }
 
 /** `start` moved on by `months` months, on the same day of the month or the month's last day, in UTC. */
@@ -52,6 +61,13 @@ export function planTermEnd(term: PlanTerm, now: Date): PlanTermEnd | null {
   if (term.basis === "stated") {
     const endsAt = dateOf(term.endsAt);
     return endsAt ? { endsAt, estimated: false, checkedAt: dateOf(term.checkedAt), startedAt: null } : null;
+  }
+  if (term.basis === "billingDay") {
+    const paidOn = billingDay(term.paidOn);
+    const endsAt = billingDay(term.endsOn);
+    const checkedAt = dateOf(term.checkedAt);
+    if (!paidOn || !endsAt || !checkedAt || checkedAt > now || paidOn > checkedAt || endsAt <= paidOn || calendarDaysBetween(now, endsAt) < 0) return null;
+    return { endsAt, estimated: term.estimated, checkedAt, startedAt: null, paidOn };
   }
   const startedAt = dateOf(term.startedAt);
   if (!startedAt || startedAt.getTime() > now.getTime()) return null;

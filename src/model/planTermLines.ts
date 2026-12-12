@@ -22,6 +22,16 @@ export function planTermLines(term: PlanTerm, now: Date, timeFormat: TimeFormat,
   if (!end) return null;
   const messages = messagesFor(language);
   const text = messages.dashboard;
+  if (end.paidOn) {
+    const count = calendarDaysBetween(now, end.endsAt);
+    const left = { kind: "days", count } as const;
+    return {
+      left: count === 0 ? text.planTermDay({ kind: "today" }, false, true) : text.planTermLeft(left, end.estimated),
+      day: text.planTermDay(restoreDayOf(end.endsAt, now, count > 0), end.estimated, false),
+      note: text.planTermBillingNote(messages.format.calendarDate(end.paidOn), messages.format.calendarDate(end.endsAt), end.estimated),
+      soon: isPlanTermSoon(left),
+    };
+  }
   const left = planTermLeft(end.endsAt, now);
   const time = timeOnDayLabel(end.endsAt, now, timeFormat, language, false);
   const offset = offsetLabel(end.endsAt);

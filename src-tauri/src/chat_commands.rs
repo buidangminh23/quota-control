@@ -548,6 +548,7 @@ fn billing_account_stage<'a>(
 fn billing_plan_label(plan: &str) -> &'static str {
     match plan {
         "claude_max" => "claude_max",
+        "claude_ultra" => "claude_ultra",
         "claude_pro" => "claude_pro",
         "claude_team" => "claude_team",
         "claude_free" => "claude_free",
@@ -642,8 +643,10 @@ for (const org of organizations) {{
 const capabilities = Array.isArray(org.capabilities) ? org.capabilities : [];
 if (!capabilities.includes('chat')) continue;
 if (typeof org.uuid !== 'string' || !/^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$/i.test(org.uuid)) continue;
-const planType = capabilities.find(value => ['claude_max', 'claude_pro', 'claude_team'].includes(value)) ?? org.organization_type ?? capabilities.find(value => value === 'claude_free');
-if (!['claude_max', 'claude_pro', 'claude_team', 'claude_free'].includes(planType)) continue;
+const basePlan = capabilities.find(value => ['claude_max', 'claude_pro', 'claude_team'].includes(value)) ?? org.organization_type ?? capabilities.find(value => value === 'claude_free');
+const namedUltra = basePlan === 'claude_max' && typeof org.plan_display_name === 'string' && org.plan_display_name.trim().toLowerCase() === 'ultra';
+const planType = capabilities.includes('claude_ultra') || org.organization_type === 'claude_ultra' || namedUltra ? 'claude_ultra' : basePlan;
+if (!['claude_max', 'claude_ultra', 'claude_pro', 'claude_team', 'claude_free'].includes(planType)) continue;
 const tier = typeof org.rate_limit_tier === 'string' ? org.rate_limit_tier : null;
 if (planType === 'claude_free') {{ rows.push({{uuid: org.uuid, planType, tier, status: 200, details: {{status: 'inactive'}}}}); continue; }}
 stage = 'subscription_http';

@@ -113,6 +113,12 @@ usagectl codex --force
 The CLI returns JSON and works with the app closed. While the app runs, the local API is available at
 `http://127.0.0.1:6736/v1/limits`. It allows requests from any origin, so local programs and web pages can read these limits.
 
+### Local Claude billing dates
+
+When the original signup day differs from the monthly billing day, a local payment record can supply the right date. In `~/.usage-control/config.json`, add an entry under `claudeRenewals` keyed by `claude@` followed by the lowercase SHA-256 hex digest of the canonical lowercase organization UUID. Each entry contains the exact `plan` label, the profile's `subscriptionCreatedAt` timestamp, and `paidOn` in `YYYY-MM-DD` format. Include `renewsOn` only if Billing or an invoice states the next monthly date.
+
+The app checks the active organization, plan and subscription start before using a record. A current billing timestamp from the service takes priority. Dates with no time count calendar days. A `~` marks projected dates, including later months beyond the recorded renewal. These records stay on this device. Remove an entry to return to the default estimate.
+
 ## Synchronize devices
 
 Quota Control can exchange account metadata, preferences, layouts, and confirmed billing dates between devices through an existing authenticated SSH connection. Each device needs a version of `usagectl` that supports `--sync-export` and `--sync-import`. The export command writes a versioned JSON document to stdout; import reads that document from stdin.

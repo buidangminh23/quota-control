@@ -101,7 +101,7 @@ describe("scope", () => {
   it("reads who an announcement covered from the site's words", () => {
     expect(readScope("all")).toEqual({ reach: "everyone" });
     expect(readScope("affected users")).toEqual({ reach: "affected" });
-    expect(readScope("paid plans")).toEqual({ reach: "plans", plans: ["pro", "max", "team", "enterprise"] });
+    expect(readScope("paid plans")).toEqual({ reach: "plans", plans: ["pro", "max", "ultra", "team", "enterprise"] });
     expect(readScope("Pro + Max")).toEqual({ reach: "plans", plans: ["pro", "max"] });
     expect(readScope("Pro, Max + Team")).toEqual({ reach: "plans", plans: ["pro", "max", "team"] });
     expect(readScope("Max")).toEqual({ reach: "plans", plans: ["max"] });
@@ -135,6 +135,7 @@ describe("scope", () => {
 
   it("settles a plan only when the scope can", () => {
     expect(planFamily("Max 20x")).toBe("max");
+    expect(planFamily("Ultra")).toBe("ultra");
     expect(planFamily("Pro")).toBe("pro");
     expect(planFamily("prolite")).toBeNull();
     expect(planFamily(undefined)).toBeNull();

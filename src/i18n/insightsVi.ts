@@ -7,7 +7,7 @@ const claudeVi: ClaudeResetMessages = {
   scopeEveryone: "Mọi người dùng",
   scopeAffected: "Người dùng bị ảnh hưởng",
   scopePaid: "Các gói trả phí",
-  plan: (plan) => ({ free: "Free", pro: "Pro", max: "Max", team: "Team", enterprise: "Enterprise" })[plan],
+  plan: (plan) => ({ free: "Free", pro: "Pro", max: "Max", ultra: "Ultra", team: "Team", enterprise: "Enterprise" })[plan],
   scopePlans: (plans) => `Gói ${plans}`,
   yourPlan: (plan, covered) => (covered ? `Gói ${plan} của bạn: có áp dụng` : `Gói ${plan} của bạn: không áp dụng`),
   provisional: "Chưa kiểm chứng",

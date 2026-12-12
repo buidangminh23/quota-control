@@ -22,6 +22,7 @@ import { metricPeriodLabel } from "./menuBar";
 import { boundedTrailingText, isFreshSessionWindow, meterSeverity, meterState, resetCountdownText, type MeterState } from "./meterState";
 import { SOURCE_COLORS } from "./palette";
 import { PLAN_TERM_SOON_DAYS, planTermEnd } from "./planTerm";
+import { deviceTimeZone, startOfDayIn } from "./timeZone";
 import { STALENESS_INTERVALS, lastUpdatedHint } from "./providerText";
 import { readsClaudeResets, type DensitySetting, type GlanceContent, type GlanceSurfaceSettings, type IslandSettings, type IslandStyle, type IslandView, type ResetParts, type ResetProvider, type SurfaceResets, type ThemeSetting } from "./settings";
 import { availableResets, boundedHeadline, fraction, isBounded, menuBarValue, soonestExpiry, unboundedDetail, type DisplayOptions, type WidgetData } from "./widgetData";
@@ -258,6 +259,7 @@ export interface GlanceDayWords {
  * the day (`today`, `tomorrow` or `on`) at the moment it draws, with `GlanceDocument.labels.planTerm`.
  */
 export interface GlancePlanTerm {
+  dateOnly?: true;
   /** When the period ends: the date ChatGPT states, or Claude's next monthly renewal. */
   endsAt: string;
   /** Once past this moment the corner takes the warning color (three whole days or fewer left). */
@@ -938,6 +940,10 @@ export function glancePlanTerm(term: PlanTerm, now: Date, language: Language): G
     soonAt: new Date(end.endsAt.getTime() - (PLAN_TERM_SOON_DAYS + 1) * DAY_MS).toISOString(),
     on: messagesFor(language).dashboard.planTermDay({ kind: "on", date: end.endsAt }, false, true),
   };
+  if (end.paidOn) {
+    entry.dateOnly = true;
+    entry.soonAt = startOfDayIn(end.endsAt, deviceTimeZone(), -PLAN_TERM_SOON_DAYS).toISOString();
+  }
   if (end.estimated) entry.estimated = true;
   return entry;
 }

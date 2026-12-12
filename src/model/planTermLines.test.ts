@@ -11,6 +11,24 @@ beforeEach(() => setSystemTimeZone("Asia/Saigon"));
 afterEach(() => setSystemTimeZone(null));
 
 describe("planTermLines", () => {
+  it("counts calendar days without inventing a billing hour or shifting a local date", () => {
+    const term = { basis: "billingDay", paidOn: "2026-09-02", endsOn: "2026-10-02", estimated: false, checkedAt: NOW.toISOString() } as const;
+    for (const zone of ["Asia/Saigon", "America/New_York"]) {
+      setSystemTimeZone(zone);
+      const lines = planTermLines(term, new Date("2026-09-27T12:00:00Z"), "auto", "vi");
+      expect(lines).toMatchObject({ left: "còn 5 ngày", day: "tới T6 02/10", soon: false });
+      expect(lines?.note).toContain("02/10/2026");
+      expect(lines?.note).not.toMatch(/GMT|:/);
+      const estimate = planTermLines({ ...term, estimated: true }, new Date("2026-10-01T12:00:00Z"), "auto", "vi");
+      expect(estimate).toMatchObject({ left: "còn ~1 ngày", day: "tới ~ngày mai", soon: true });
+      expect(estimate?.note).toContain("02/09/2026");
+      expect(planTermLines(term, new Date("2026-10-02T12:00:00Z"), "12h", "en")?.left.toLowerCase()).toBe("today");
+      expect(planTermLines(term, new Date("2026-10-03T12:00:00Z"), "auto", "vi")).toBeNull();
+      expect(planTermLines({ ...term, endsOn: "2026-09-31" }, NOW, "auto", "vi")).toBeNull();
+      expect(planTermLines({ ...term, paidOn: "2026-10-01" }, NOW, "auto", "vi")).toBeNull();
+    }
+  });
+
   it("counts down to a stated date with a provider-neutral confirmation note", () => {
     const lines = planTermLines(CODEX, NOW, "auto", "vi");
     expect(lines).toMatchObject({ left: "còn 19 ngày", day: "tới T7 17/10", soon: false });

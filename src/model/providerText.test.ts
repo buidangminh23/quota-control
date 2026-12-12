@@ -109,6 +109,16 @@ describe("card identity", () => {
     expect(cardIdentity(account("personal"), snapshot({ plan: "Max 20x", planTerm: term, planCheckedAt: term.checkedAt, errorCategory: "auth_expired" }), "vi").planTerm).toBeNull();
   });
 
+  it("keeps saved monthly dates scoped to verified, paid Claude accounts", () => {
+    const term = { basis: "billingDay", paidOn: "2026-09-12", endsOn: "2026-10-12", estimated: true, checkedAt: "2026-09-25T00:00:00Z" } as const;
+    const fields = { plan: "Ultra", planTerm: term, planCheckedAt: term.checkedAt };
+    expect(cardIdentity(account("personal"), snapshot(fields), "vi").planTerm).toEqual(term);
+    for (const override of [{ plan: "Free" }, { planCheckedAt: undefined }, { errorCategory: "auth_invalid" as const }]) {
+      expect(cardIdentity(account("personal"), snapshot({ ...fields, ...override }), "vi").planTerm).toBeNull();
+    }
+    expect(cardIdentity({ id: "codex@1", displayName: "Codex", icon: "codex" }, snapshot(fields), "vi").planTerm).toBeNull();
+  });
+
   it("uses fresh plan metadata even if the quota request failed", () => {
     const term = { basis: "stated", endsAt: "2026-11-03T07:03:48Z", checkedAt: "2026-10-10T01:00:00Z" } as const;
     const failedUsage = snapshot({ plan: "Max 20x", planTerm: term, planCheckedAt: term.checkedAt, errorCategory: "rate_limited" });

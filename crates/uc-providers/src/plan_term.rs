@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Datelike, Local, Months, NaiveDate, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uc_accounts::{AccountError, KeyStore};
@@ -851,12 +851,12 @@ pub(crate) fn codex_billing_account(document: &Value) -> Option<String> {
 fn paid_plan(raw: &str, tier: Option<&str>) -> Option<String> {
     let raw = raw.trim().to_ascii_lowercase();
     let raw = raw.strip_prefix("claude_").unwrap_or(&raw);
-    matches!(raw, "pro" | "max" | "team").then(|| crate::mapping::claude_plan(raw, tier))
+    matches!(raw, "pro" | "max" | "ultra" | "team").then(|| crate::mapping::claude_plan(raw, tier))
 }
 
 fn recognized_paid_plan(plan: &str) -> bool {
     let mut parts = plan.split_whitespace();
-    matches!(parts.next(), Some("Pro" | "Max" | "Team"))
+    matches!(parts.next(), Some("Pro" | "Max" | "Ultra" | "Team"))
         && parts.next().is_none_or(|multiplier| {
             multiplier
                 .strip_suffix('x')
@@ -951,7 +951,66 @@ pub(crate) struct ProfileSubscription {
     pub(crate) checked_at: DateTime<Utc>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MonthlyRenewal {
+    plan: String,
+    subscription_created_at: DateTime<Utc>,
+    paid_on: NaiveDate,
+    renews_on: Option<NaiveDate>,
+}
+
+impl MonthlyRenewal {
+    fn end_on(&self, today: NaiveDate) -> Option<NaiveDate> {
+        if self.paid_on > today
+            || self
+                .renews_on
+                .is_some_and(|day| self.paid_on.checked_add_months(Months::new(1)) != Some(day))
+        {
+            return None;
+        }
+        let months = (today.year() - self.paid_on.year()) * 12 + today.month() as i32
+            - self.paid_on.month() as i32;
+        let months = months.max(1) as u32;
+        let day = self.paid_on.checked_add_months(Months::new(months))?;
+        if day < today {
+            self.paid_on.checked_add_months(Months::new(months + 1))
+        } else {
+            Some(day)
+        }
+    }
+}
+
 impl ProfileSubscription {
+    fn configured_term(&self, config: &Value, now: DateTime<Utc>) -> Option<PlanTerm> {
+        self.estimated_term(now)?;
+        let key = billing_id(self.organization_uuid.as_deref()?);
+        let entry: MonthlyRenewal =
+            serde_json::from_value(config["claudeRenewals"].get(key)?.clone()).ok()?;
+        if Some(entry.plan.as_str()) != self.plan.as_deref()
+            || Some(entry.subscription_created_at) != self.started_at
+            || entry.paid_on
+                < entry
+                    .subscription_created_at
+                    .with_timezone(&Local)
+                    .date_naive()
+        {
+            return None;
+        }
+        let ends_on = entry.end_on(self.checked_at.with_timezone(&Local).date_naive())?;
+        Some(PlanTerm::BillingDay {
+            paid_on: entry.paid_on,
+            ends_on,
+            estimated: entry.renews_on != Some(ends_on),
+            checked_at: self.checked_at,
+        })
+    }
+
+    pub(crate) fn local_term(&self, now: DateTime<Utc>) -> Option<PlanTerm> {
+        let contents = std::fs::read(uc_core::paths::user_config_file()).ok()?;
+        self.configured_term(&serde_json::from_slice(&contents).ok()?, now)
+    }
+
     pub(crate) fn estimated_term(&self, now: DateTime<Utc>) -> Option<PlanTerm> {
         if self.inactive
             || self.checked_at > now
@@ -997,6 +1056,14 @@ fn subscription(profile: &Value, now: DateTime<Utc>) -> Result<ProfileSubscripti
                 .filter(|raw| !raw.trim().is_empty())
                 .ok_or(())?;
             let raw = raw.strip_prefix("claude_").unwrap_or(raw);
+            if raw.eq_ignore_ascii_case("max")
+                && organization
+                    .get("plan_display_name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case("ultra"))
+            {
+                return Ok("Ultra".to_owned());
+            }
             Ok::<_, ()>(crate::mapping::claude_plan(
                 raw,
                 organization.get("rate_limit_tier").and_then(Value::as_str),
@@ -1030,7 +1097,6 @@ fn subscription(profile: &Value, now: DateTime<Utc>) -> Result<ProfileSubscripti
 #[derive(Default)]
 pub(crate) struct ProfileTerm {
     cached: tokio::sync::Mutex<Option<CachedTerm>>,
-    billing_periods: Option<BillingPeriods>,
 }
 
 struct CachedTerm {
@@ -1040,26 +1106,8 @@ struct CachedTerm {
 }
 
 impl ProfileTerm {
-    pub(crate) fn with_billing_periods(mut self, periods: BillingPeriods) -> Self {
-        self.billing_periods = Some(periods);
-        self
-    }
-
-    async fn invalidate_period(&self, organization_uuid: Option<String>) {
-        if let (Some(periods), Some(organization_uuid)) = (&self.billing_periods, organization_uuid)
-        {
-            let periods = periods.clone();
-            let _ = uc_core::load_blocking(move || periods.invalidate(&organization_uuid)).await;
-        }
-    }
-
-    pub(crate) async fn invalidate_billing(&self) {
-        let mut cached = self.cached.lock().await;
-        let organization_uuid = cached
-            .take()
-            .and_then(|entry| entry.subscription)
-            .and_then(|profile| profile.organization_uuid);
-        self.invalidate_period(organization_uuid).await;
+    pub(crate) async fn clear_profile(&self) {
+        *self.cached.lock().await = None;
     }
 
     pub(crate) async fn seed(&self, access_token: &str, profile: &Value, now: DateTime<Utc>) {
@@ -1101,13 +1149,7 @@ impl ProfileTerm {
         let (subscription, next_check) = match profile_subscription(http, access_token, now).await {
             Ok(subscription) => (Some(subscription), now + PROFILE_RECHECK),
             Err(failure) => {
-                let previous = if failure.authentication_rejected {
-                    self.invalidate_period(previous.and_then(|profile| profile.organization_uuid))
-                        .await;
-                    None
-                } else {
-                    previous
-                };
+                let previous = previous.filter(|_| !failure.authentication_rejected);
                 (previous, now + failure.retry_after)
             }
         };
@@ -1208,6 +1250,90 @@ mod tests {
             None
         );
         assert!(subscription(&json!({}), now()).is_err());
+    }
+
+    #[test]
+    fn local_renewals_require_the_same_fresh_subscription_and_keep_dates_separate_from_times() {
+        let org = "00000000-0000-4000-8000-000000000013";
+        let start = "2026-07-13T15:56:00Z";
+        let mut data = json!({"organization":{
+            "uuid":org,"organization_type":"claude_max","plan_display_name":"Ultra",
+            "rate_limit_tier":"default_claude_max_20x","subscription_created_at":start
+        }});
+        let profile = subscription(&data, now()).unwrap();
+        assert_eq!(profile.plan.as_deref(), Some("Ultra"));
+        assert_eq!(paid_plan("claude_ultra", None), profile.plan);
+        let key = billing_id(org);
+        let mut entry = json!({"plan":"Ultra","subscriptionCreatedAt":start,"paidOn":"2026-09-18"});
+        let config = |value: &Value| json!({"claudeRenewals":{(key.clone()):value}});
+        let expected = |estimated| {
+            Some(PlanTerm::BillingDay {
+                paid_on: NaiveDate::from_ymd_opt(2026, 9, 18).unwrap(),
+                ends_on: NaiveDate::from_ymd_opt(2026, 10, 18).unwrap(),
+                estimated,
+                checked_at: now(),
+            })
+        };
+        assert_eq!(
+            profile.configured_term(&config(&entry), now()),
+            expected(true)
+        );
+        entry["renewsOn"] = json!("2026-10-18");
+        assert_eq!(
+            profile.configured_term(&config(&entry), now()),
+            expected(false)
+        );
+        assert_eq!(
+            profile.configured_term(&config(&entry), now() + PROFILE_RECHECK),
+            None
+        );
+        let later = now() + chrono::Duration::days(30);
+        assert!(
+            matches!(subscription(&data, later).unwrap().configured_term(&config(&entry), later),
+            Some(PlanTerm::BillingDay {estimated: true, ends_on, ..}) if ends_on == NaiveDate::from_ymd_opt(2026, 11, 18).unwrap())
+        );
+        for (field, value) in [
+            ("uuid", "00000000-0000-4000-8000-000000000014"),
+            ("plan_display_name", "Max"),
+            ("organization_type", "claude_free"),
+            ("subscription_created_at", "2026-09-09T01:00:00Z"),
+            ("subscription_status", "expired"),
+        ] {
+            let original = data["organization"][field].clone();
+            data["organization"][field] = json!(value);
+            assert_eq!(
+                subscription(&data, now())
+                    .unwrap()
+                    .configured_term(&config(&entry), now()),
+                None
+            );
+            data["organization"][field] = original;
+        }
+        for bad_date in ["2026-10-19", "2026-09-31", "invalid"] {
+            entry["renewsOn"] = json!(bad_date);
+            assert_eq!(profile.configured_term(&config(&entry), now()), None);
+        }
+    }
+
+    #[test]
+    fn local_renewals_clamp_short_months_without_changing_the_billing_day() {
+        let schedule = MonthlyRenewal {
+            plan: "Pro".into(),
+            subscription_created_at: now(),
+            paid_on: NaiveDate::from_ymd_opt(2027, 1, 31).unwrap(),
+            renews_on: None,
+        };
+        for (today, end) in [
+            ("2027-01-30", None),
+            ("2027-02-28", Some("2027-02-28")),
+            ("2027-03-01", Some("2027-03-31")),
+            ("2028-02-27", Some("2028-02-29")),
+        ] {
+            assert_eq!(
+                schedule.end_on(today.parse().unwrap()),
+                end.map(|s| s.parse().unwrap())
+            );
+        }
     }
 
     #[test]

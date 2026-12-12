@@ -198,6 +198,9 @@ export const vi: Messages = {
       `Gói hết kỳ lúc ${time} · ${offset}. Ngày được nhà cung cấp xác nhận${checked ? `, kiểm tra lần cuối ${checked}` : ""}. Gói tự gia hạn thì đây là ngày gia hạn.`,
     planTermEndedNote: (time, offset) =>
       `Kỳ gói đã hết lúc ${time} · ${offset}. Kỳ mới chỉ hiện khi nhà cung cấp xác nhận ngày mới.`,
+    planTermBillingNote: (paid, end, estimated) => estimated
+      ? `Dự kiến gia hạn ngày ${end}, tính theo chu kỳ tháng từ lần thanh toán ngày ${paid}.`
+      : `Ngày gia hạn ${end} theo thông tin thanh toán đã lưu trên máy.`,
     planTermEstimateNote: (time, offset, started) =>
       `Khoảng ${time} · ${offset}, ước tính. Chu kỳ tháng được tính từ ngày đăng ký gói (${started}); nhà cung cấp chưa xác nhận ngày gia hạn.`,
   },

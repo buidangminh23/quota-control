@@ -125,7 +125,6 @@ impl LocalProvider {
     }
 
     pub fn with_billing_periods(mut self, periods: BillingPeriods) -> Self {
-        self.profile_term = self.profile_term.with_billing_periods(periods.clone());
         self.billing_periods = Some(periods);
         self
     }
@@ -136,13 +135,14 @@ impl LocalProvider {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Option<uc_core::PlanTerm> {
         let profile = profile?.clone();
-        let estimate = profile.estimated_term(now);
-        let Some(periods) = self.billing_periods.clone() else {
-            return estimate;
-        };
-        uc_core::load_blocking(move || profile.confirmed_term(Some(&periods), now))
-            .await
-            .or(estimate)
+        let periods = self.billing_periods.clone();
+        uc_core::load_blocking(move || {
+            profile
+                .confirmed_term(periods.as_ref(), now)
+                .or_else(|| profile.local_term(now))
+                .or_else(|| profile.estimated_term(now))
+        })
+        .await
     }
 
     async fn codex_billing_term(
@@ -740,13 +740,14 @@ impl ProviderRuntime for LocalProvider {
                             | ErrorCategory::NotAvailable
                     )
                 {
-                    self.profile_term.invalidate_billing().await;
+                    self.profile_term.clear_profile().await;
                 }
                 if self.kind == ProviderKind::Claude
                     && !matches!(
                         error.category,
                         ErrorCategory::AuthExpired
                             | ErrorCategory::AuthInvalid
+                            | ErrorCategory::NotLoggedIn
                             | ErrorCategory::NotAvailable
                             | ErrorCategory::CredentialAccess
                     )

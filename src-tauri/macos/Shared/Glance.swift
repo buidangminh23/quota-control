@@ -746,6 +746,7 @@ struct GlancePlanTerm: Decodable, Equatable {
     var soonAt: Date
     var on: String
     var estimated: Bool? = nil
+    var dateOnly: Bool? = nil
 
     /// The corner at `now`: the time left over the day it ends, and whether it takes the warning
     /// color; `nil` for an estimate whose day has passed, which the next document replaces.
@@ -753,6 +754,13 @@ struct GlancePlanTerm: Decodable, Equatable {
         let about = estimated == true ? "~" : ""
         let remaining = endsAt.timeIntervalSince(now)
         let days = Self.calendarDays(from: now, to: endsAt, calendar: calendar)
+        if dateOnly == true {
+            if days < 0 { return nil }
+            let day = words.until.replacingOccurrences(of: "{d}", with: "\(about)\(days == 1 ? words.tomorrow : on)")
+            if days == 0 { return (words.today, day, true) }
+            guard let form = days == 1 ? words.days.first : words.days.last else { return nil }
+            return (form.replacingOccurrences(of: "{n}", with: "\(about)\(days)"), day, now >= soonAt)
+        }
         if remaining <= 0 {
             if estimated == true { return nil }
             return (words.due, days >= 0 ? words.today : on, true)
@@ -769,6 +777,11 @@ struct GlancePlanTerm: Decodable, Equatable {
     /// reload comes late still counts down; the corner turning to the warning color, the period
     /// ending, and the midnight that turns its day into tomorrow or today.
     func changes(after now: Date, within span: TimeInterval = 15 * 60, calendar: Calendar = .current) -> [Date] {
+        if dateOnly == true {
+            guard now < endsAt || calendar.isDate(now, inSameDayAs: endsAt),
+                  let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) else { return [] }
+            return [midnight]
+        }
         var moments = [soonAt.addingTimeInterval(1), endsAt]
         var cursor = now
         while let step = nextStep(after: cursor) {

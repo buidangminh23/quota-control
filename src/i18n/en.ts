@@ -162,6 +162,9 @@ export const en: Messages = {
     planTermStatedNote: (time, offset, checked) =>
       `The plan period ends at ${time} · ${offset}. The service confirmed this date${checked ? `, last checked ${checked}` : ""}. If the plan renews automatically, this is the renewal date.`,
     planTermEndedNote: (time, offset) => `The plan period ended at ${time} · ${offset}. The next period appears after the service confirms a new date.`,
+    planTermBillingNote: (paid, end, estimated) => estimated
+      ? `Estimated renewal on ${end}, based on monthly payments from ${paid}.`
+      : `Renewal on ${end} according to the billing details saved on this device.`,
     planTermEstimateNote: (time, offset, started) =>
       `Around ${time} · ${offset}, estimated. This monthly estimate counts from the subscription start (${started}); the service has not confirmed a renewal date.`,
   },

@@ -119,9 +119,9 @@ export function detectorBehind(feed: ClaudeResetFeed | null): boolean {
   return Boolean(feed?.live && feed.detector !== null && feed.detector !== "fresh");
 }
 
-export const CLAUDE_PLANS = ["free", "pro", "max", "team", "enterprise"] as const;
+export const CLAUDE_PLANS = ["free", "pro", "max", "ultra", "team", "enterprise"] as const;
 export type ClaudePlan = (typeof CLAUDE_PLANS)[number];
-const PAID_PLANS: readonly ClaudePlan[] = ["pro", "max", "team", "enterprise"];
+export const PAID_PLANS = CLAUDE_PLANS.filter((plan) => plan !== "free");
 
 export type ScopeReading =
   /** Every user. */

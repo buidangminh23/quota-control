@@ -1017,6 +1017,57 @@ async fn claude_billing_is_read_independently_of_usage_and_removed_on_a_live_dow
     );
 }
 
+#[tokio::test]
+async fn claude_usage_rejection_requires_a_fresh_profile_but_preserves_confirmed_billing() {
+    let org = "00000000-0000-4000-8000-000000000002";
+    let usage = "https://api.anthropic.com/api/oauth/usage";
+    let client = redeem_http(&[
+        (
+            "https://api.anthropic.com/api/oauth/profile",
+            response(
+                200,
+                json!({"organization":{"uuid":org,"organization_type":"claude_pro","subscription_status":"active"}}),
+            ),
+        ),
+        (usage, response(403, json!({}))),
+    ]);
+    let (directory, provider) = setup(
+        ProviderKind::Claude,
+        json!({"claudeAiOauth":{"accessToken":"fixture","subscriptionType":"pro"}}),
+        client.clone(),
+    );
+    let periods = uc_providers::BillingPeriods::new(directory.path().join("billing"));
+    let end = now() + chrono::Duration::days(8);
+    periods
+        .save_from("claude", org, "Pro", Some(end), now(), "browser")
+        .unwrap();
+    let expected = Some(uc_core::PlanTerm::Stated {
+        ends_at: end,
+        checked_at: Some(now()),
+    });
+    let provider = provider.with_billing_periods(periods.clone());
+    let rejected = provider.refresh(RefreshContext::scheduled()).await;
+    assert_eq!(rejected.error_category, Some(ErrorCategory::AuthInvalid));
+    assert_eq!(rejected.plan, None);
+    assert_eq!(rejected.plan_checked_at, None);
+    assert_eq!(rejected.plan_term, None);
+    assert_eq!(periods.peek_for("claude", org, now()), expected);
+
+    client.replies.lock().unwrap().insert(
+        usage.into(),
+        response(200, json!({"five_hour":{"utilization":15}})),
+    );
+    let later = now() + chrono::Duration::minutes(1);
+    let recovered = provider
+        .with_clock(fixed_clock(later))
+        .refresh(RefreshContext::manual())
+        .await;
+    assert_eq!(recovered.error_category, None);
+    assert_eq!(recovered.plan.as_deref(), Some("Pro"));
+    assert_eq!(recovered.plan_checked_at, Some(later));
+    assert_eq!(recovered.plan_term, expected);
+}
+
 struct CodexSubscriptionHttp {
     tokens: Value,
     token_status: u16,

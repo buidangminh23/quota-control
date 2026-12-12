@@ -142,7 +142,7 @@ pub fn title_case(raw: &str) -> String {
 
 pub(crate) fn claude_plan(raw: &str, tier: Option<&str>) -> String {
     let mut plan = title_case(raw.trim().strip_prefix("claude_").unwrap_or(raw.trim()));
-    if plan != "Free"
+    if !matches!(plan.as_str(), "Free" | "Ultra")
         && let Some(multiplier) = tier.and_then(|tier| {
             tier.split('_')
                 .find(|part| part.ends_with('x') && part[..part.len() - 1].parse::<u32>().is_ok())
@@ -432,4 +432,19 @@ fn map_codex(
         lines,
         account_id: body["account_id"].as_str().map(str::to_owned),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::claude_plan;
+
+    #[test]
+    fn ultra_and_max_preserve_distinct_names_with_the_same_rate_limit_tier() {
+        let tier = Some("default_claude_max_20x");
+        for raw in ["claude_ultra", "Ultra", "ultra"] {
+            assert_eq!(claude_plan(raw, tier), "Ultra");
+        }
+        assert_eq!(claude_plan("claude_max", tier), "Max 20x");
+        assert_eq!(claude_plan("claude_free", tier), "Free");
+    }
 }
