@@ -34,7 +34,7 @@
  * Installed apps only see it once --latest publishes it, and that requires the Windows, Linux and
  * macOS packages alike, so installed copies on every system are offered the same version.
  */
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -595,9 +595,25 @@ async function local(options) {
  * ahead of /usr/bin does not understand. CI skips the DMG's Finder styling, which would otherwise ask
  * for permission to control Finder.
  */
+const MAC_SIGNING_NAME = "Minh Spark Code Signing";
+
+function macSigningIdentity() {
+  if (process.env.APPLE_SIGNING_IDENTITY) return process.env.APPLE_SIGNING_IDENTITY;
+  try {
+    const listing = execFileSync("security", ["find-identity", "-v", "-p", "codesigning"], { encoding: "utf8" });
+    const line = listing.split("\n").find((entry) => entry.includes(`"${MAC_SIGNING_NAME}"`));
+    return line?.trim().split(/\s+/)[1];
+  } catch {
+    return undefined;
+  }
+}
+
 function macBuildEnv() {
+  const identity = macSigningIdentity();
+  if (!identity) console.warn(`No "${MAC_SIGNING_NAME}" identity; the app is signed ad-hoc and macOS asks again for its permissions after every update. Run scripts/macos-signing-cert.sh once.`);
   return {
     ...process.env,
+    ...(identity ? { APPLE_SIGNING_IDENTITY: identity } : {}),
     PATH: ["/usr/bin", "/bin", "/usr/sbin", "/sbin", process.env.PATH ?? ""].join(":"),
     CI: "true",
     TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",

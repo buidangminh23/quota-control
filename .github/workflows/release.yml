@@ -86,6 +86,38 @@ jobs:
           dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' env GDK_BACKEND=x11 cargo test --release -p quota-control --lib popup_resize_test::repeated_tall_popup_requests_keep_native_size_stable -- --ignored --exact --test-threads=1 --nocapture
           dbus-run-session -- xvfb-run -a -s '-screen 0 1024x768x24' env GDK_BACKEND=x11 cargo test --release -p quota-control --lib popup_resize_test::repeated_tall_popup_requests_keep_native_size_stable -- --ignored --exact --test-threads=1 --nocapture
           dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' env GDK_BACKEND=x11 GDK_SCALE=2 cargo test --release -p quota-control --lib popup_resize_test::repeated_tall_popup_requests_keep_native_size_stable -- --ignored --exact --test-threads=1 --nocapture
+      - name: Import the macOS signing certificate
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
+          MACOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_SIGNING_CERTIFICATE" ]; then
+            echo "::warning::MACOS_SIGNING_CERTIFICATE is not set; the app is signed ad-hoc and macOS asks again for its permissions after every update."
+            exit 0
+          fi
+          name="Minh Spark Code Signing"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 16)"
+          printf '%s' "$MACOS_SIGNING_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$MACOS_SIGNING_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-certificate -c "$name" -p "$keychain" > "$RUNNER_TEMP/signing.pem"
+          sudo security authorizationdb write com.apple.trust-settings.admin allow
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/signing.pem"
+          rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/signing.pem"
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk -v n="\"$name\"" 'index($0, n) {print $2; exit}')"
+          if [ -z "$identity" ]; then
+            security find-identity -p codesigning "$keychain"
+            echo "::error::The signing certificate did not become a valid code signing identity."
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Build installers
         shell: bash
         env:
@@ -104,6 +136,17 @@ jobs:
       - name: Test the packaged Linux upgrade notification
         if: runner.os == 'Linux'
         run: dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' python3 scripts/linux-upgrade-smoke.py target/release/bundle/deb/*.deb
+      - name: Check the macOS signature survives updates
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        shell: bash
+        run: |
+          app="$(ls -d target/release/bundle/macos/*.app | head -1)"
+          codesign --verify --deep --strict "$app"
+          for code in "$app" "$app/Contents/PlugIns/QuotaControlWidget.appex"; do
+            requirement="$(codesign -dr - "$code" 2>&1 | tail -1)"
+            echo "$code: $requirement"
+            case "$requirement" in *"certificate leaf"*) ;; *) echo "::error::$code is not signed with the stable certificate"; exit 1 ;; esac
+          done
       - name: Name the macOS updater archive after its version
         if: runner.os == 'macOS' && hashFiles('target/release/bundle/macos/*.app.tar.gz') != ''
         run: node scripts/release.mjs stage-macos

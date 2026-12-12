@@ -164,7 +164,7 @@ function build(options) {
 
   const identity = signingIdentity();
   run("codesign", [
-    "--force", "--sign", identity, "--options", "runtime", identity === "-" ? "--timestamp=none" : "--timestamp",
+    "--force", "--sign", identity, "--options", "runtime", identity.includes("Developer ID") ? "--timestamp" : "--timestamp=none",
     "--entitlements", join(SOURCES, "Widget", `${NAME}.entitlements`), bundle,
   ]);
   run("codesign", ["--verify", "--strict", bundle]);
