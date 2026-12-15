@@ -1269,18 +1269,21 @@ mod platform {
         let (span, dark) = match capture_luma(&rect, None) {
             Some(luma) => {
                 let (columns, rows) = (width as usize, height as usize);
-                let mut ink = super::menu_bar_ink(&luma, columns, rows);
-                if let Some((x, _, w, _)) = own {
-                    let start = (x - rect.left).clamp(0, width) as usize;
-                    let end = (x + w - rect.left).clamp(0, width) as usize;
-                    ink[start..end].iter_mut().for_each(|inked| *inked = false);
-                }
-                if let Some(own_content) = capture_luma(&rect, Some(hwnd)) {
-                    let drawn = super::menu_bar_ink(&own_content, columns, rows);
-                    ink.iter_mut()
-                        .zip(drawn)
-                        .for_each(|(inked, drawn)| *inked |= drawn);
-                }
+                let drawn = capture_luma(&rect, Some(hwnd))
+                    .map(|own_content| super::menu_bar_ink(&own_content, columns, rows))
+                    .filter(|drawn| drawn.iter().any(|inked| *inked));
+                let ink = match drawn {
+                    Some(drawn) => drawn,
+                    None => {
+                        let mut ink = super::menu_bar_ink(&luma, columns, rows);
+                        if let Some((x, _, w, _)) = own {
+                            let start = (x - rect.left).clamp(0, width) as usize;
+                            let end = (x + w - rect.left).clamp(0, width) as usize;
+                            ink[start..end].iter_mut().for_each(|inked| *inked = false);
+                        }
+                        ink
+                    }
+                };
                 let max_gap = (MENU_BAR_STATUS_GAP_POINTS * scale).round() as usize;
                 let dark = super::menu_bar_dark(&luma, columns, rows, &ink);
                 let span = super::menu_bar_status_left(&ink, max_gap).and_then(|status| {
