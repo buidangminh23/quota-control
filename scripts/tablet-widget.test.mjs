@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { announcement, project } from "../android-widget/snapshot.mjs";
+import { deliver } from "../android-widget/transport.mjs";
 
 const now = new Date("2026-05-01T12:00:00Z");
 const scheduled = {
@@ -47,5 +48,70 @@ describe("Tablet quota snapshot", () => {
     expect(result.accounts[0].limits.map(l => l.left)).toEqual([0, 75]);
     expect(JSON.stringify(result)).not.toContain("@");
     expect(() => project({ enabledProviders: ["a", "c"] }, registry, cache, ["sample"], null, null, now)).toThrow("Ambiguous");
+  });
+});
+
+describe("Tablet delivery", () => {
+  const config = { serial: "tablet", address: "local:5555", tailscale: { ip: "100.64.0.1", nodeId: "tablet-node" } };
+  const endpoint = config.tailscale.ip + ":5555";
+  const whois = () => ({ StableID: "tablet-node", Addresses: ["100.64.0.1/32"], Online: true });
+  const data = { at: 12345, accounts: [] };
+
+  function transport({ local = false, remote, serial = "tablet", ack = "accepted=12345, widgets=1", fail = false } = {}) {
+    const calls = [];
+    const adb = (...args) => {
+      calls.push(args);
+      if (args[0] === "devices") return [local && "local:5555\tdevice", remote && endpoint + "\t" + remote].filter(Boolean).join("\r\n");
+      if (args[2] === "connect") {
+        if (fail) throw Error("timeout");
+        remote = "device";
+        return "connected to " + args[1];
+      }
+      if (args[2] === "disconnect") remote = null;
+      if (args[3] === "getprop") return args[1] === endpoint ? serial : config.serial;
+      if (args[3] === "content") return ack;
+      return "";
+    };
+    return { adb, calls, sent: () => calls.filter(args => args[3] === "content").map(args => args[1]) };
+  }
+
+  it("reconnects outside the LAN on every tick and closes only its own transport", () => {
+    const t = transport();
+    for (let i = 0; i < 2; i++) expect(deliver(config, data, t.adb, whois)).toEqual({ route: "tailscale", accepted: data.at, widgets: 1 });
+    expect(t.sent()).toEqual([endpoint, endpoint]);
+    expect(t.calls.filter(args => args[2] === "disconnect")).toHaveLength(2);
+  });
+
+  it("leaves existing Tailscale connections intact", () => {
+    const t = transport({ remote: "device", local: true });
+    expect(deliver(config, data, t.adb, whois).route).toBe("tailscale");
+    expect(t.calls.some(args => args[2]?.includes("connect"))).toBe(false);
+  });
+
+  it("never publishes to a mismatched, unauthorized or reassigned tablet", () => {
+    for (const opts of [{ serial: "other" }, { remote: "unauthorized" }]) {
+      const t = transport(opts);
+      expect(() => deliver(config, data, t.adb, whois)).toThrow();
+      expect(t.sent()).toEqual([]);
+    }
+    const t = transport();
+    expect(() => deliver(config, data, t.adb, () => ({ ...whois(), StableID: "changed" }))).toThrow();
+    expect(t.calls).toEqual([["devices"]]);
+  });
+
+  it("falls back to a paired local device except in Tailscale-only mode", () => {
+    const t = transport({ local: true, fail: true });
+    expect(() => deliver(config, data, t.adb, whois, true)).toThrow();
+    expect(deliver(config, data, t.adb, whois).route).toBe("local");
+    expect(deliver({ ...config, tailscale: undefined }, data, t.adb, whois).route).toBe("local");
+    expect(t.sent()).toEqual([config.address, config.address]);
+  });
+
+  it("rejects stale acknowledgements and unpinned widgets", () => {
+    for (const ack of ["accepted=123456, widgets=1", "accepted=12345, widgets=0"]) {
+      const t = transport({ ack });
+      expect(() => deliver(config, data, t.adb, whois)).toThrow();
+      expect(t.calls.at(-1)[2]).toBe("disconnect");
+    }
   });
 });

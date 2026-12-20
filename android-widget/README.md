@@ -27,7 +27,13 @@ Create `%LOCALAPPDATA%\UsageControl\tablet.json` locally. Set `names` to the exa
 }
 ```
 
-Run `node target/tablet/publish.mjs --preview` locally to check the selection. The output contains private quota data. Run without the flag to publish once. For recurring sync copy the bundled publish.mjs to a stable location and schedule Node to run it every minute as the signed-in user. Keep Quota Control running with reset tracking enabled and the tablet connected through its existing paired ADB connection.
+Run `node target/tablet/publish.mjs --preview` locally to check the selection. The output contains private quota data. Run without the flag to publish once. For recurring sync copy the bundled publish.mjs to a stable location and schedule Node to run it every minute as the signed-in user. Keep Quota Control running with reset tracking enabled.
+
+## Away from home
+
+For a tablet already paired over ADB TCP and connected to Tailscale, add an optional `tailscale` object in tablet.json. Set `ip` to its private Tailscale IPv4 address, `nodeId` to the verified tablet's `Node.StableID` from `tailscale whois --json <ip>`, and `cli` to the absolute path of tailscale.exe. Keep both devices online. No router port forwarding is required. The tablet must still accept the paired PC on port 5555. A tablet reboot may stop this transport.
+
+The publisher checks the Tailscale node and Android serial before delivering. It retries on each run, closes the connection it opened and falls back to existing paired local transports if necessary. Use `node target/tablet/publish.mjs --tailscale-only` to test without fallback. The latest successful receipt in `%LOCALAPPDATA%\UsageControl\tablet-delivery.json` records the route, delivery time, oldest reading timestamp and widget count.
 
 Only announced Codex resets start the free-reset clock. Approximate dates use ~. A separate Claude countdown indicates a banked reset deadline. The widget cannot redeem resets.
 

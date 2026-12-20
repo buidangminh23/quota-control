@@ -1,13 +1,16 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { project } from "./snapshot.mjs";
+import { deliver } from "./transport.mjs";
 
 const read = path => JSON.parse(readFileSync(path, "utf8"));
 const root = join(process.env.APPDATA, "UsageControl");
 const local = join(process.env.LOCALAPPDATA, "UsageControl");
 const config = read(join(local, "tablet.json"));
-const adb = (...args) => execFileSync(config.adb, args, { windowsHide: true, encoding: "utf8", timeout: 8000 }).trim();
+const run = (file, args) => execFileSync(file, args, { windowsHide: true, encoding: "utf8", timeout: 5000, stdio: "pipe" }).trim();
+const adb = (...args) => run(config.adb, args);
+const whois = ip => JSON.parse(run(config.tailscale.cli, ["whois", "--json", ip])).Node;
 const feed = name => {
   try { return read(join(root, "feeds", name + ".json")).body; }
   catch { return null; }
@@ -21,13 +24,7 @@ if (data.accounts.length !== config.count) throw Error("Incomplete account set")
 if (process.argv.includes("--preview")) {
   console.log(JSON.stringify(data));
 } else {
-  const endpoints = adb("devices").split(/\r?\n/).filter(line => /\sdevice$/.test(line)).map(line => line.split(/\s/)[0]);
-  const target = endpoints.find(id => id === config.serial || id.startsWith("adb-" + config.serial + "-") || id === config.address);
-  if (!target) process.exit(0);
-  const shell = (...args) => adb("-s", target, "shell", ...args);
-  if (shell("getprop", "ro.serialno") !== config.serial) throw Error("Different tablet");
-  const body = Buffer.from(JSON.stringify(data)).toString("base64url");
-  const result = shell("content", "call", "--user", "0", "--uri", "content://com.minhspark.quota.snapshot", "--method", "publish", "--arg", body);
-  if (!result.includes("accepted=" + data.at)) throw Error("Tablet did not accept readings");
-  console.log(result);
+  const receipt = deliver(config, data, adb, whois, process.argv.includes("--tailscale-only"));
+  writeFileSync(join(local, "tablet-delivery.json"), JSON.stringify({ deliveredAt: new Date(), ...receipt }));
+  console.log(receipt);
 }
