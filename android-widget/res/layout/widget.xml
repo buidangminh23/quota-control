@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background" android:orientation="vertical" android:background="@drawable/surface"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:paddingHorizontal="16dp" android:paddingVertical="8dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <TextView android:id="@+id/title" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Hạn mức còn lại" android:textColor="#FFFFFF" android:textSize="15dp" android:fontFamily="sans-serif-medium" android:includeFontPadding="false"/>
+        <TextView android:id="@+id/event" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:gravity="end" android:singleLine="true" android:textColor="#FFE6A1" android:textSize="12dp" android:includeFontPadding="false"/>
+        <Chronometer android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="5dp" android:textSize="13dp" android:textColor="#FFE6A1" android:fontFamily="sans-serif-medium" android:includeFontPadding="false" android:visibility="gone"/>
+        <TextView android:id="@+id/updated" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:textColor="#B5C9D8" android:textSize="11dp" android:includeFontPadding="false"/>
+    </LinearLayout>
+    <TextView android:id="@+id/empty" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:text="Claude   ·   ChatGPT" android:textColor="#B5C9D8" android:textSize="14dp"/>
+    <LinearLayout android:id="@+id/rows" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
+</LinearLayout>
