@@ -529,8 +529,8 @@ extension EnvironmentValues {
 }
 
 /// The few words the reset cards add around the document's own, as the Reset tab words them
-/// (`openPost`, `showMore` and `showLess` in src/i18n/insightsVi.ts and insightsEn.ts; a test
-/// there keeps the two in step), so the document need not carry them.
+/// (`openPost`, `openAnnouncement`, `showMore` and `showLess` in src/i18n/insightsVi.ts and
+/// insightsEn.ts; a test there keeps the two in step), so the document need not carry them.
 struct GlanceResetWords {
     let vietnamese: Bool
 
@@ -539,6 +539,19 @@ struct GlanceResetWords {
     }
 
     var openPost: String { vietnamese ? "Mở bài trên X" : "Open the post on X" }
+
+    var openAnnouncement: String { vietnamese ? "Mở thông báo" : "Open the announcement" }
+
+    /// The link's words as the Reset tab picks them: the post on X only where the link is on X.
+    func open(_ url: String?) -> String {
+        Self.isPostOnX(url) ? openPost : openAnnouncement
+    }
+
+    static func isPostOnX(_ url: String?) -> Bool {
+        guard let url, let parts = URLComponents(string: url), parts.scheme == "https", parts.user == nil, parts.password == nil,
+              let host = parts.host?.lowercased() else { return false }
+        return ["x.com", "twitter.com"].contains { host == $0 || host.hasSuffix(".\($0)") }
+    }
 
     var openLink: String { vietnamese ? "Mở trang nguồn" : "Open the source page" }
 
@@ -1317,7 +1330,7 @@ enum GlanceResetCards {
                     var lines: [GlanceResetElement] = author.map { [$0] } ?? []
                     lines.append(.text(excerpt, .body))
                     if let observed = latest.observed { lines.append(.text(observed, .secondary)) }
-                    if let url = latest.url { lines.append(.link(url, words.openPost)) }
+                    if let url = latest.url { lines.append(.link(url, words.open(url))) }
                     elements.append(.message(lines))
                 }
                 elements += (latest.notes ?? []).map { .text($0, .secondary) }
@@ -1344,7 +1357,7 @@ enum GlanceResetCards {
                 if let control {
                     elements.append(.banked(control))
                 } else if let url = status.url {
-                    elements.append(.link(url, words.openPost))
+                    elements.append(.link(url, words.open(url)))
                 }
                 add(status.id, status.title, elements, accent: accent(status.kind))
             }
@@ -1439,7 +1452,7 @@ enum GlanceResetCards {
             used: phase == .sent ? !used : used,
             phase: phase,
             url: status.url,
-            openPost: words.openPost,
+            openPost: words.open(status.url),
             words: actions
         )
     }
@@ -1478,7 +1491,7 @@ enum GlanceResetCards {
                 provisional: item.provisional,
                 when: item.when,
                 url: item.url,
-                linkLabel: words.openPost
+                linkLabel: words.open(item.url)
             )
             return [.rowHead(head), .text(item.excerpt, .rowPost)] + [item.scope, item.observed].compactMap { $0 }.map { .text($0, .secondary) }
         }
@@ -1496,7 +1509,7 @@ enum GlanceResetCards {
                 provisional: item.provisional,
                 when: item.when,
                 url: item.url,
-                linkLabel: words.openPost
+                linkLabel: words.open(item.url)
             )
             return [.rowHead(head), .text(item.excerpt, .rowPost)] + [item.scope].compactMap { $0 }.map { .text($0, .secondary) }
         }
