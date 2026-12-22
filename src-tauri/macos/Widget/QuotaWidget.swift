@@ -78,7 +78,7 @@ enum QuotaWidgetStyle {
         case .gauge: return [.systemSmall]
         case .rings, .countdown, .best, .plans, .chance, .rhythm: return [.systemSmall, .systemMedium]
         case .pace, .timeline, .versus, .news, .resetCalendar: return [.systemMedium, .systemLarge]
-        case .details, .codexResets: return [.systemLarge, .systemExtraLarge]
+        case .details, .codexResets: return [.systemMedium, .systemLarge, .systemExtraLarge]
         }
     }
 }
