@@ -17,6 +17,8 @@ mod limit_resets;
 mod macos;
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod popup_resize_test;
+#[cfg(windows)]
+mod popup_style;
 #[cfg(all(test, windows))]
 mod popup_visibility_test;
 pub mod public_feeds;
@@ -232,6 +234,10 @@ pub fn run() -> anyhow::Result<()> {
                     .build()?;
             #[cfg(target_os = "macos")]
             macos::configure_popup(&window);
+            #[cfg(windows)]
+            if !popup_style::keep_off_docks(window.hwnd()?.0) {
+                tracing::warn!("the popup may show a button on docks");
+            }
             let handle = app.handle().clone();
             window.on_window_event(move |event| match event {
                 WindowEvent::CloseRequested { api, .. } => {
