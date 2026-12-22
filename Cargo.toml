@@ -55,3 +55,5 @@ opt-level = 2
 # (fixed upstream in 0.20). third_party/README.md explains the copy and when to remove it.
 [patch.crates-io]
 glib = { path = "third_party/glib" }
+# tao 0.35 never frees a closed macOS window (fixed upstream by the rewrite in 0.37).
+tao = { path = "third_party/tao" }
