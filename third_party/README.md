@@ -25,3 +25,24 @@ copy loses the fix, or when nothing needs this copy any more.
 
 **Removing it:** once those crates depend on gtk 0.19 or later (glib 0.22), delete this folder and
 the `[patch.crates-io]` entry, then run `cargo update -p glib`.
+
+## tao 0.35.3
+
+`tao/` is tao 0.35.3 as published on crates.io (SHA-256
+`d1c93047acf68669466a34690ac58cca7010bd1b201e1ec86f1fd0a75d3dd4a9`), without its `Cargo.lock`, with one
+change: `create_window` in `src/platform_impl/macos/window.rs` takes over the window it allocates
+(`Retained::from_raw`) instead of adding a second reference to it (`Retained::retain`). Its
+`Cargo.toml` also allows compiler warnings, which Cargo hid for the crates.io copy.
+
+The second reference had no owner to release it, so macOS kept every window the app had ever closed.
+The billing reader opens a hidden page every five minutes, and an app left running for six days
+held 1.4 GB. Creating and closing 200 windows of 1120 × 800 took the unpatched copy from 6 MB to
+152 MB with all 200 still alive; this copy stays at 15 MB with none.
+
+Windows and Linux build the same copy, whose code for them is unchanged.
+
+`scripts/dependency-patches.test.mjs` fails when a crates.io tao older than 0.37 returns, when this
+copy loses the fix, or when nothing needs this copy any more.
+
+**Removing it:** tao 0.37 rewrote the window class and owns it once. When Tauri depends on tao 0.37
+or later, delete this folder and the `[patch.crates-io]` entry, then run `cargo update -p tao`.

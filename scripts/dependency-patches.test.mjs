@@ -47,3 +47,23 @@ describe("glib (GHSA-wrw7-89jp-8q8g)", () => {
     expect(body).not.toContain("&p,");
   });
 });
+
+describe("tao (closed macOS windows)", () => {
+  const tao = lockedPackages().filter((pkg) => pkg.name === "tao");
+
+  it("never builds a crates.io tao that keeps every closed macOS window", () => {
+    const leaking = tao.filter((pkg) => pkg.source?.startsWith("registry+") && !atLeast(pkg.version, "0.37.0"));
+    expect(leaking, "keep [patch.crates-io] tao pointing at third_party/tao while Tauri needs an older tao").toEqual([]);
+  });
+
+  it("builds the vendored tao only with the fix and only while something needs it", () => {
+    const vendored = tao.filter((pkg) => pkg.source === undefined);
+    if (vendored.length === 0) {
+      expect(existsSync(repoFile("third_party/tao")), "nothing needs this tao any more: delete third_party/tao and the [patch.crates-io] entry").toBe(false);
+      return;
+    }
+    const source = read("third_party/tao/src/platform_impl/macos/window.rs");
+    expect(source).toContain("Retained::from_raw(ns_window_ptr)");
+    expect(source).not.toContain("Retained::retain(ns_window_ptr)");
+  });
+});
