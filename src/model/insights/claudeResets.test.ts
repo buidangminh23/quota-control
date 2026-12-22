@@ -175,12 +175,12 @@ describe("banked resets", () => {
   const feed = parseClaudeResets(FEED_FIXTURES.claudeResets)!;
 
   it("lists the ones that can still be applied until their deadline", () => {
-    expect(openBanked(feed.resets, NOW).map((reset) => reset.id)).toEqual([BANKED]);
-    expect(openBanked(feed.resets, new Date("2026-10-22T23:59:58Z"))).toHaveLength(1);
-    expect(openBanked(feed.resets, new Date("2026-10-22T23:59:59Z"))).toHaveLength(0);
-    expect(openBanked(feed.resets, new Date("2026-09-22T16:00:00Z"))).toHaveLength(0);
+    expect(openBanked(feed.resets, NOW, []).map((reset) => reset.id)).toEqual([BANKED]);
+    expect(openBanked(feed.resets, new Date("2026-10-22T23:59:58Z"), [])).toHaveLength(1);
+    expect(openBanked(feed.resets, new Date("2026-10-22T23:59:59Z"), [])).toHaveLength(0);
+    expect(openBanked(feed.resets, new Date("2026-09-22T16:00:00Z"), [])).toHaveLength(0);
     const open: ClaudeReset = { ...feed.resets[0]!, usableUntil: null };
-    expect(openBanked([open], NOW)).toHaveLength(0);
+    expect(openBanked([open], NOW, [])).toHaveLength(0);
   });
 
   it("reminds a card whose plan is covered or cannot be named, until it is marked as applied", () => {
@@ -432,5 +432,66 @@ describe("buildClaudePresentation", () => {
     expect(build({ plans: ["free"], accounts: ["free", null] }).banked).toHaveLength(1);
     expect(build({ plans: ["free", "team"] }).banked).toHaveLength(1);
     expect(build({ plans: [] }).banked).toHaveLength(1);
+  });
+});
+
+describe("the second tracker and per-plan deadlines", () => {
+  const TODAY = new Date("2026-12-22T09:00:00Z");
+  const holiday = event({
+    id: "2026-12-21-holiday-reset-2x-usage",
+    date: "2026-12-21T20:37:46Z",
+    resetType: "banked",
+    usableUntil: "2026-12-25T07:59:00Z",
+    account: "AnthropicAI",
+    scope: "Pro, Max, Ultra, Team and seat-based Enterprise plans that started before December 21, 2026 at 10:00 AM PT",
+    url: "https://support.claude.com/en/articles/19096155",
+    tracker: "clauderesets.com",
+  });
+  const fable = event({
+    id: "2119873095129550880",
+    date: "2026-11-09T19:21:45Z",
+    resetType: "banked",
+    account: "bcherny",
+    scope: "Eligible Fable plans",
+    bankedDeadlines: [
+      { scope: "Pro + standard Team seats", usableUntil: "2026-11-17T07:59:00Z" },
+      { scope: "Max, Ultra + premium seats on Team and legacy seat-based Enterprise", usableUntil: "2027-03-09T07:59:00Z" },
+      { scope: "Max", usableUntil: "soon" },
+    ],
+  });
+  const feed = () => parseClaudeResets(body([fable, holiday]))!;
+
+  it("lists the holiday reset first and links to Anthropic's own page", () => {
+    const [latest] = feed().resets;
+    expect(latest).toMatchObject({ id: "2026-12-21-holiday-reset-2x-usage", kind: "banked", account: "AnthropicAI" });
+    expect(latest!.source.url).toBe("https://support.claude.com/en/articles/19096155");
+    expect(readScope(latest!.scope)).toEqual({ reach: "plans", plans: ["pro", "max", "ultra", "team", "enterprise"] });
+  });
+
+  it("accepts only the known announcement hosts", () => {
+    for (const url of ["http://support.claude.com/a", "https://support.claude.com.evil.example/a", "https://user@support.claude.com/a", "https://support.claude.com:8443/a"]) {
+      expect(parseClaudeResets(body([event({ url })]))!.resets[0]!.source.url).toBeNull();
+    }
+  });
+
+  it("gives each account the deadline of its own plan", () => {
+    const open = (accounts: Parameters<typeof openBanked>[2], now = TODAY) => openBanked(feed().resets, now, accounts).map((reset) => [reset.id, reset.usableUntil!.toISOString()]);
+    const holidayRow = ["2026-12-21-holiday-reset-2x-usage", "2026-12-25T07:59:00.000Z"];
+    expect(open(["max"])).toEqual([holidayRow, ["2119873095129550880", "2027-03-09T07:59:00.000Z"]]);
+    expect(open(["pro"])).toEqual([holidayRow]);
+    expect(open(["pro"], new Date("2026-11-12T00:00:00Z"))).toEqual([["2119873095129550880", "2026-11-17T07:59:00.000Z"]]);
+    expect(open(["max"], new Date("2026-11-12T00:00:00Z"))).toEqual([["2119873095129550880", "2027-03-09T07:59:00.000Z"]]);
+    expect(open(["free"])).toEqual([]);
+  });
+
+  it("reminds a card of the next banked reset once the first is marked as applied", () => {
+    const used = ["2026-12-21-holiday-reset-2x-usage"];
+    expect(bankedResetFor(feed().resets, "Max 20x", [], TODAY)?.id).toBe(used[0]);
+    expect(bankedResetFor(feed().resets, "Max 20x", used, TODAY)?.id).toBe("2119873095129550880");
+    expect(bankedResetFor(feed().resets, "Pro", used, TODAY)).toBeNull();
+  });
+
+  it("draws no conclusion about a plan from an offer limited to admitted people", () => {
+    expect(readScope("Pro, Max, and Ultra subscribers with a US Claude account admitted to the Claude Duet research preview")).toEqual({ reach: "unknown" });
   });
 });

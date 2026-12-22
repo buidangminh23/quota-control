@@ -1,5 +1,5 @@
 /**
- * Desktop notifications for Claude resets: one when claude-resets.com records a new reset (also
+ * Desktop notifications for Claude resets: one when a tracker records a new reset (also
  * one it has not reviewed yet, said so in the title), one for a limit change, and one when a banked
  * reset has three days left. The ids already seen are kept in the webview's storage so a restart
  * does not repeat them, and the first run only records what is there; a deadline that is near is
@@ -13,7 +13,7 @@ import { useEffect, useRef } from "react";
 import { announceOnIsland } from "@/glance/alerts";
 import { insightsFor } from "@/i18n/insights";
 import { compactDuration, timeOnDayLabel } from "@/model/format";
-import { concerns, openBanked, parseClaudeResets } from "@/model/insights/claudeResets";
+import { openBanked, parseClaudeResets } from "@/model/insights/claudeResets";
 import { excerpt } from "@/model/insights/resets";
 import { notify } from "@/platform/system";
 import { useClaudeAccountPlans } from "@/state/claudePlans";
@@ -86,9 +86,9 @@ export function useClaudeResetNotifications(): void {
     const seen = readSeen();
     const fresh = (date: Date) => now.getTime() - date.getTime() < FRESH_MS;
     const announcedNow = (reset: { id: string; announcedAt: Date }) => seen !== null && !seen.resets.includes(reset.id) && fresh(reset.announcedAt);
-    const expiring = accounts === null ? [] : openBanked(feed.resets, now).filter((reset) =>
+    const expiring = accounts === null ? [] : openBanked(feed.resets, now, accounts).filter((reset) =>
       reset.usableUntil!.getTime() - now.getTime() <= EXPIRY_NOTICE_MS &&
-      !used.includes(reset.id) && concerns(reset, accounts) &&
+      !used.includes(reset.id) &&
       !seen?.expiring.includes(reset.id) && !pendingDeadlines.current.has(reset.id),
     );
     writeSeen({

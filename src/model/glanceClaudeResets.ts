@@ -14,7 +14,7 @@ import { insightsFor, type InsightsMessages } from "@/i18n/insights";
 import { timeOnDayLabel, type TimeFormat } from "./format";
 import { GLANCE_ACTION_RESET_ID, type GlanceBankedActions, type GlanceCountdown, type GlanceResetCompare, type GlanceResetCompareColumn, type GlanceResetPresentation, type GlanceResets, type GlanceResetStatusCard, type GlanceUpcomingReset } from "./glance";
 import { addHistory, COUNTDOWN_SPAN, fetchedLine, stillPresentation } from "./glanceResets";
-import { CLAUDE_ACCOUNT, concerns, openBanked, type ClaudePlan, type ClaudeReset, type ClaudeResetFeed } from "./insights/claudeResets";
+import { CLAUDE_ACCOUNT, openBanked, type ClaudePlan, type ClaudeReset, type ClaudeResetFeed } from "./insights/claudeResets";
 import { authorOf, buildClaudePresentation, type ClaudeBankedCard, type ClaudePresentation } from "./insights/claudePresentation";
 import type { CodexReset } from "./insights/resets";
 import { SOURCE_COLORS } from "./palette";
@@ -46,7 +46,7 @@ export interface ClaudeGlanceResetsInput {
 /** Banked resets still to apply, soonest deadline first: open, not marked as applied, and not ruling out every account here. */
 export function pendingBanked(resets: readonly ClaudeReset[], accounts: readonly (ClaudePlan | null)[], used: readonly string[], now: Date): ClaudeReset[] {
   const applied = new Set(used);
-  return openBanked(resets, now).filter((reset) => !applied.has(reset.id) && concerns(reset, accounts));
+  return openBanked(resets, now, accounts).filter((reset) => !applied.has(reset.id));
 }
 
 /**

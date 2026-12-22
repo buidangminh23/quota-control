@@ -1,6 +1,6 @@
 import { parseResetStatus } from "../src/model/insights/resets";
 import { upcomingReset, AWAITING_MS, UNTIMED_LIFETIME_MS } from "../src/model/insights/upcomingReset";
-import { concerns, openBanked, parseClaudeResets, planFamily } from "../src/model/insights/claudeResets";
+import { openBanked, parseClaudeResets, planFamily } from "../src/model/insights/claudeResets";
 
 function limits(lines) {
   const result = [];
@@ -46,7 +46,7 @@ export function project(settings, registry, cache, names, status, claude, now = 
   }
   if (!accounts.length) throw Error("No matching readings");
   const plans = accounts.filter(a => a.brand === "claude").map(a => planFamily(a.plan));
-  const banked = openBanked(parseClaudeResets(claude)?.resets ?? [], now)
-    .find(r => !settings.usedBankedResets?.includes(r.id) && concerns(r, plans));
+  const banked = openBanked(parseClaudeResets(claude)?.resets ?? [], now, plans)
+    .find(r => !settings.usedBankedResets?.includes(r.id));
   return { at: Math.min(...accounts.map(a => a.at)), accounts, free: announcement(status, now), banked: banked?.usableUntil.getTime() };
 }

@@ -2,13 +2,13 @@
  * The words of the banked-reset row on a Claude card: how long is left to apply it on the right,
  * the deadline in the device's zone with its GMT offset underneath, and a hover note with the post
  * and where to apply it. The row stands for an announcement, not for the account's own balance,
- * which neither claude-resets.com nor this app can see; the hover note says so.
+ * which neither the trackers nor this app can see; the hover note says so.
  */
 import type { Language } from "@/i18n";
 import { insightsFor } from "@/i18n/insights";
 import { compactDuration, timeOnDayLabel, type TimeFormat } from "@/model/format";
 import { calendarDaysBetween, deviceTimeZone, offsetLabel } from "@/model/timeZone";
-import { concerns, openBanked, planFamily, type ClaudeReset } from "./claudeResets";
+import { openBanked, planFamily, type ClaudeReset } from "./claudeResets";
 import { excerpt } from "./resets";
 
 const POST_LENGTH = 200;
@@ -30,7 +30,7 @@ export interface BankedResetLines {
  */
 export function bankedResetFor(resets: readonly ClaudeReset[], plan: string | null | undefined, used: readonly string[], now: Date): ClaudeReset | null {
   const plans = [planFamily(plan)];
-  return openBanked(resets, now).find((reset) => !used.includes(reset.id) && concerns(reset, plans)) ?? null;
+  return openBanked(resets, now, plans).find((reset) => !used.includes(reset.id)) ?? null;
 }
 
 export function bankedResetLines(reset: ClaudeReset, now: Date, timeFormat: TimeFormat, language: Language): BankedResetLines | null {

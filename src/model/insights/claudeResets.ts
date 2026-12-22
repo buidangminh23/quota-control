@@ -1,6 +1,7 @@
 /**
  * Claude usage resets as claude-resets.com records them from @ClaudeDevs and Claude Code team
- * members on X. The core keeps the Claude side of the site's live catalog (`claude_catalog` in
+ * members on X, with those only clauderesets.com records (offers Anthropic announces elsewhere,
+ * such as its help center) added by the core. The core keeps the Claude side of the site's live catalog (`claude_catalog` in
  * `public_feeds.rs`): resets, limit changes (a ceiling moved, nothing was flushed, so they never
  * count as resets), who each one covered, a banked reset's deadline and whether the site has
  * reviewed the entry yet.
@@ -19,6 +20,11 @@ export const CLAUDE_ACCOUNT = "ClaudeDevs";
 
 const DAY_MS = 86_400_000;
 
+export interface BankedDeadline {
+  scope: string | null;
+  usableUntil: Date;
+}
+
 export interface ClaudeReset extends CodexReset {
   /** The X account that posted it, without `@`. */
   account: string;
@@ -26,6 +32,8 @@ export interface ClaudeReset extends CodexReset {
   scope: string | null;
   /** A banked reset's deadline, when the announcement set one. */
   usableUntil: Date | null;
+  /** Deadlines that differ by plan, when the announcement set them instead of a single one. */
+  deadlines?: BankedDeadline[];
   /** The site detected it and has not reviewed it yet; it may still be withdrawn. */
   provisional: boolean;
 }
@@ -72,6 +80,28 @@ function handle(value: unknown): string | null {
   return name && /^[A-Za-z0-9_]{1,15}$/.test(name) ? name : null;
 }
 
+const ANNOUNCEMENT_HOSTS: readonly string[] = ["support.claude.com", "claude.com", "www.anthropic.com", "anthropic.com", "clauderesets.com"];
+
+/** A link to the post on X, or to a page of Anthropic's or the second tracker's. */
+function announcementUrl(value: unknown): string | null {
+  const post = xUrl(value);
+  if (post || typeof value !== "string") return post;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && ANNOUNCEMENT_HOSTS.includes(url.hostname) && !url.port && !url.username && !url.password ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function deadlinesOf(value: unknown): BankedDeadline[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const usableUntil = date(record(item)?.usableUntil);
+    return usableUntil ? [{ scope: text(record(item)?.scope), usableUntil }] : [];
+  });
+}
+
 function ids(value: unknown): Set<string> {
   return new Set(Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 }
@@ -102,10 +132,17 @@ export function parseClaudeResets(body: string | null | undefined): ClaudeResetF
       scope: text(raw.scope),
       provisional: raw.verification === "provisional" || awaiting.has(id),
     };
-    const url = xUrl(raw.url);
+    const url = announcementUrl(raw.url);
     if (raw.kind === "reset" && !resets.has(id)) {
       const kind = raw.resetType === "banked" ? "banked" : "regular";
-      resets.set(id, { ...shared, kind, source: { kind: "x_post", url }, usableUntil: kind === "banked" ? date(raw.usableUntil) : null });
+      const deadlines = kind === "banked" ? deadlinesOf(raw.bankedDeadlines) : [];
+      resets.set(id, {
+        ...shared,
+        kind,
+        source: { kind: "x_post", url },
+        usableUntil: kind === "banked" ? date(raw.usableUntil) : null,
+        ...(deadlines.length > 0 ? { deadlines } : {}),
+      });
     } else if (raw.kind === "policy" && !changes.has(id)) {
       changes.set(id, { ...shared, url });
     }
@@ -136,6 +173,9 @@ export type ScopeReading =
 /** Words that turn a list of plans into its opposite: `everyone except Free`, `non-Enterprise`. */
 const SCOPE_NEGATIONS: readonly string[] = ["except", "excluding", "exclude", "excludes", "excluded", "without", "not", "no", "but", "other", "non"];
 
+/** Words that narrow a scope to people the app cannot tell apart, whatever plans it names. */
+const SCOPE_RESTRICTIONS: readonly string[] = ["admitted", "invited", "preview"];
+
 /** The words of a scope or a plan name; a hyphenated word (`pro-rated`) stays one word. */
 function wordsOf(value: string | null | undefined): string[] {
   return (value?.toLowerCase() ?? "").split(/[^a-z0-9-]+/).filter(Boolean);
@@ -149,6 +189,7 @@ export function readScope(scope: string | null): ScopeReading {
   const words = wordsOf(scope);
   if (words.length === 0) return { reach: "unknown" };
   if (words.some((word) => SCOPE_NEGATIONS.includes(word) || word.startsWith("non-"))) return { reach: "unknown" };
+  if (words.some((word) => SCOPE_RESTRICTIONS.includes(word))) return { reach: "unknown" };
   if (/^(all|everyone|all users|all plans)$/.test(words.join(" "))) return { reach: "everyone" };
   if (words.includes("affected")) return { reach: "affected" };
   if (words.includes("paid")) return { reach: "plans", plans: [...PAID_PLANS] };
@@ -190,13 +231,21 @@ export function concerns(reset: Pick<ClaudeReset, "scope">, plans: readonly (Cla
 }
 
 /**
- * Banked resets that can still be applied, soonest deadline first. This is what was announced:
+ * Banked resets that can still be applied by one of `accounts`, soonest deadline first. A reset
+ * whose deadline differs by plan is given with the soonest open deadline that can concern an
+ * account here, and with that deadline's scope. This is what was announced:
  * whether an account has already applied its own is not something the site or this app can see.
  */
-export function openBanked(resets: readonly ClaudeReset[], now: Date): ClaudeReset[] {
+export function openBanked(resets: readonly ClaudeReset[], now: Date, accounts: readonly (ClaudePlan | null)[]): ClaudeReset[] {
+  const bySoonest = (a: ClaudeReset, b: ClaudeReset) => a.usableUntil!.getTime() - b.usableUntil!.getTime();
   return resets
-    .filter((reset) => reset.kind === "banked" && reset.usableUntil !== null && reset.usableUntil.getTime() > now.getTime() && reset.announcedAt.getTime() <= now.getTime())
-    .sort((a, b) => a.usableUntil!.getTime() - b.usableUntil!.getTime());
+    .filter((reset) => reset.kind === "banked" && reset.announcedAt.getTime() <= now.getTime())
+    .flatMap((reset) => {
+      const offers = reset.deadlines?.map((deadline): ClaudeReset => ({ ...reset, scope: deadline.scope ?? reset.scope, usableUntil: deadline.usableUntil })) ?? [reset];
+      const open = offers.filter((offer) => offer.usableUntil !== null && offer.usableUntil.getTime() > now.getTime() && concerns(offer, accounts));
+      return open.sort(bySoonest).slice(0, 1);
+    })
+    .sort(bySoonest);
 }
 
 export interface TrackerSide {

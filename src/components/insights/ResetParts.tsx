@@ -8,7 +8,7 @@ import { Fragment, useMemo, useState } from "react";
 import type { InsightsMessages } from "@/i18n/insights";
 import type { Language } from "@/i18n";
 import type { GlanceResetAuthor, GlanceResetLatestPresentation, GlanceResetPresentation } from "@/model/glance";
-import { announcementPattern, HOUR_BLOCKS, resetCalendar, type CodexReset, type ResetSource } from "@/model/insights/resets";
+import { announcementPattern, HOUR_BLOCKS, resetCalendar, xUrl, type CodexReset, type ResetSource } from "@/model/insights/resets";
 import { zonedParts } from "@/model/timeZone";
 import { useNow } from "@/state/hooks";
 import { hasAuthorPicture, ResetAuthorAvatar } from "../ui/ResetAuthorAvatar";
@@ -19,11 +19,12 @@ const HISTORY_PREVIEW = 8;
 
 export function PostLink({ source, text, compact = false }: { source: ResetSource; text: InsightsMessages; compact?: boolean }) {
   if (!source.url) return null;
+  const label = xUrl(source.url) ? text.openPost : text.openAnnouncement;
   return compact ? (
-    <LinkButton url={source.url} label={text.openPost} />
+    <LinkButton url={source.url} label={label} />
   ) : (
-    <LinkButton url={source.url} label={text.openPost}>
-      <span>{text.openPost}</span>
+    <LinkButton url={source.url} label={label}>
+      <span>{label}</span>
     </LinkButton>
   );
 }

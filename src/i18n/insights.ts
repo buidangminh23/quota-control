@@ -218,6 +218,7 @@ export interface InsightsMessages {
   kind(kind: ResetKind): string;
   observed: string;
   openPost: string;
+  openAnnouncement: string;
   resetsSource: string;
   resetsMethod: string[];
   /** The Reset tab's switch between the two trackers. */

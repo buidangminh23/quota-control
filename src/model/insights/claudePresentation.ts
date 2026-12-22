@@ -13,7 +13,6 @@ import { buildResetPresentation, POST_EXCERPT_LENGTH } from "../glanceResets";
 import { deviceTimeZone, startOfDayIn } from "../timeZone";
 import {
   compareTrackers,
-  concerns,
   covers,
   detectorBehind,
   forecastSkill,
@@ -166,7 +165,7 @@ export function buildClaudePresentation(input: ClaudePresentationInput): ClaudeP
   const used = new Set(input.used);
   const latest = feed.resets[0];
   const accounts = input.accounts ?? plans;
-  const open = openBanked(feed.resets, now).filter((reset) => concerns(reset, accounts));
+  const open = openBanked(feed.resets, now, accounts);
   const latestOpen = latest !== undefined && !used.has(latest.id) && open.some((reset) => reset.id === latest.id);
   const latestNotes = latest ? [...(latestOpen ? [] : planLines(latest.scope, plans, claude)), ...(latest.provisional ? [claude.provisionalNote] : [])] : [];
   const latestScope = latest ? scopeText(latest.scope, claude) : null;
