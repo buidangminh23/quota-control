@@ -2,7 +2,7 @@ import AppIntents
 import Foundation
 import WidgetKit
 
-/// Whose reset tracker one Reset, Reset Calendar or Overview widget shows, as its own Edit Widget
+/// Whose reset tracker one reset widget shows, as its own Edit Widget
 /// sets it: as Settings say for the widgets (the default, which widgets placed before the choice
 /// keep), Codex's, Claude's, or both at once. Each choice is worded in the app's language, as the
 /// widgets' names in the gallery are.

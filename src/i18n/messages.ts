@@ -238,11 +238,11 @@ export interface SettingsMessages {
   glanceGroup(group: "closed" | "open" | "behavior" | "content"): string;
   /** A view's name, as the popup's tab reads; the reset view is named after the tracker the surface shows. */
   glanceTabName(view: IslandView, provider: SurfaceResets): string;
-  /** The chips choosing the views: the island's tabs, the Overview widget's parts. */
-  glanceTabs(surface: "island" | "widget"): string;
-  glanceTabsNote(surface: "island" | "widget"): string;
+  /** The chips choosing the open island's tabs. */
+  glanceTabs: string;
+  glanceTabsNote: string;
   /** What each view's editor changes on the widgets, naming them as the widget gallery does. */
-  glanceWidgetScope(view: IslandView): string;
+  glanceWidgetScope(view: "quota" | "resets"): string;
   /** The editor of a view that is switched off on the island. */
   glanceTabOff: string;
   /** Quick ways to fill the metric list; `dashboard` and `starred` keep following the popup. */

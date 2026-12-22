@@ -606,12 +606,12 @@ struct GlanceWidgetContent: Decodable, Equatable {
     var providers: [GlanceProvider]
     var shows: GlanceShows
     var empty: String
-    /// The Overview widget's parts, in order.
+    /// The views the widgets' settings keep, in order; no widget combines them now.
     var tabs: [GlanceView]
     var resetParts: GlanceResetParts
     /// The most limits coming back listed; `0` for as many as fit.
     var upcomingLimit: Int
-    /// Whose reset tracker the reset widgets and the Overview's reset part draw.
+    /// Whose reset tracker the reset widgets draw.
     var resetsProvider: GlanceResetsProvider
 
     private enum CodingKeys: String, CodingKey {

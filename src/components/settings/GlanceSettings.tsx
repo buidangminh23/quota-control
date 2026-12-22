@@ -1,6 +1,6 @@
 /**
  * What the menu bar strip, the Dynamic Island and the desktop widgets show. Each surface picks its
- * views (the island's tabs, the Overview widget's parts), then tunes every view on its own: the
+ * views (the island its tabs; the widgets read the limits and the resets), then tunes every view on its own: the
  * limits list by account and metric with quick picks that can keep following the Hạn mức tab or the
  * stars, whose reset tracker it shows (Codex or Claude) and that tracker's parts, and how many limits
  * coming back are listed. The island also has its closed look (style and the readings beside the
@@ -19,7 +19,6 @@ import {
   glanceChipOn,
   ISLAND_LAYOUTS,
   ISLAND_STYLES,
-  ISLAND_VIEWS,
   RESET_PARTS,
   SURFACE_RESET_PROVIDERS,
   surfaceResetProvider,
@@ -379,7 +378,7 @@ function UpcomingEditor({ limit, onChange, text }: { limit: number; onChange: (l
 }
 
 /** Every view's options for one surface, one open at a time; the reset view is named after its tracker. */
-function ViewEditors({
+function ViewEditors<View extends IslandView>({
   views,
   value,
   onChange,
@@ -387,10 +386,10 @@ function ViewEditors({
   text,
   language,
 }: {
-  views: readonly IslandView[];
+  views: readonly View[];
   value: GlanceSurfaceSettings;
   onChange: (patch: Partial<GlanceSurfaceSettings>) => void;
-  scope?: (view: IslandView) => string;
+  scope?: (view: View) => string;
   text: SettingsMessages;
   language: Language;
 }) {
@@ -494,7 +493,7 @@ export function IslandSection() {
           </Row>
 
           <SubHeading>{text.glanceGroup("open")}</SubHeading>
-          <ChipRow label={text.glanceTabs("island")} note={text.glanceTabsNote("island")}>
+          <ChipRow label={text.glanceTabs} note={text.glanceTabsNote}>
             <TabChips value={island} provider={surfaceResetProvider(island.resetsProvider, settings)} onChange={patchIsland} text={text} />
           </ChipRow>
           {island.tabs.length > 1 ? (
@@ -517,6 +516,9 @@ export function IslandSection() {
   );
 }
 
+/** The views the desktop widgets draw, each tuned for every widget reading it. */
+const WIDGET_VIEWS = ["quota", "resets"] as const satisfies readonly IslandView[];
+
 export function WidgetSection() {
   const settings = useSettings();
   const text = messagesFor(settings.language).settings;
@@ -527,11 +529,8 @@ export function WidgetSection() {
         <span />
       </Row>
       <p className="uc-settings-note">{text.desktopWidgetKindsNote}</p>
-      <ChipRow label={text.glanceTabs("widget")} note={text.glanceTabsNote("widget")}>
-        <TabChips value={widget} provider={surfaceResetProvider(widget.resetsProvider, settings)} onChange={patchWidget} text={text} />
-      </ChipRow>
       <SubHeading>{text.glanceGroup("content")}</SubHeading>
-      <ViewEditors views={ISLAND_VIEWS} value={widget} onChange={patchWidget} scope={text.glanceWidgetScope} text={text} language={settings.language} />
+      <ViewEditors views={WIDGET_VIEWS} value={widget} onChange={patchWidget} scope={text.glanceWidgetScope} text={text} language={settings.language} />
     </Section>
   );
 }

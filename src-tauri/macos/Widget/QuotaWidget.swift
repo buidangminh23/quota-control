@@ -3,21 +3,42 @@ import WidgetKit
 
 /// The desktop and Notification Center widgets. They read `glance.json`, which Quota Control writes
 /// next to its settings whenever a reading changes and then asks WidgetKit to reload, so they list
-/// the accounts and metrics Settings → Widget chooses, worded exactly like the popup. Three styles
-/// show the limits, one the limits coming back next, two a reset tracker and one an overview of
-/// both. Each widget drawing a reset tracker picks it in its own Edit Widget: Codex's, Claude's,
+/// the accounts and metrics Settings → Widget chooses, worded exactly like the popup. Each kind
+/// answers one question with a drawing of its own and comes only in the sizes that suit it, so no
+/// two entries of the gallery read alike. Each widget drawing a reset tracker picks it in its own Edit Widget: Codex's, Claude's,
 /// both at once, or the one Settings chose. Countdowns tick on their own; when the app is closed
 /// the widgets keep their last readings and say how old they are.
 @main
 struct QuotaControlWidgets: WidgetBundle {
     var body: some Widget {
-        QuotaDetailsWidget()
+        LimitWidgets().body
+        ResetWidgets().body
+    }
+}
+
+/// The widgets that read the accounts' limits.
+struct LimitWidgets: WidgetBundle {
+    var body: some Widget {
+        BestAccountWidget()
+        QuotaGaugeWidget()
         QuotaRingsWidget()
-        QuotaCompactWidget()
-        QuotaOverviewWidget()
-        QuotaUpcomingWidget()
-        CodexResetsWidget()
+        QuotaCountdownWidget()
+        QuotaPaceWidget()
+        QuotaTimelineWidget()
+        QuotaPlansWidget()
+        QuotaDetailsWidget()
+    }
+}
+
+/// The widgets that read the reset trackers.
+struct ResetWidgets: WidgetBundle {
+    var body: some Widget {
+        ResetChanceWidget()
+        ResetVersusWidget()
+        ResetRhythmWidget()
+        ResetNewsWidget()
         ResetCalendarWidget()
+        CodexResetsWidget()
     }
 }
 
@@ -26,22 +47,38 @@ enum QuotaWidgetStyle {
     case details
     /// One round gauge per metric.
     case rings
-    /// One line per metric, the most accounts at once.
-    case compact
-    /// The limits in brief beside the reset summary.
-    case overview
-    /// The limits coming back next, soonest first.
-    case upcoming
+    /// The tightest limit as a dial.
+    case gauge
+    /// The time left until the next limits come back, in large figures.
+    case countdown
+    /// Which account to use now, the others ranked.
+    case best
+    /// Use against the time gone by.
+    case pace
+    /// Each account's coming resets along the days.
+    case timeline
+    /// When each plan's paid period ends.
+    case plans
     /// The reset tracker the widget chose: Codex's free-reset tracker, Claude's, or both.
     case codexResets
     /// That tracker's reset calendar and rhythm.
     case resetCalendar
+    /// The chance of a reset as a field of a hundred dots.
+    case chance
+    /// Codex against Claude, month by month.
+    case versus
+    /// The hours and weekdays announcements land.
+    case rhythm
+    /// The latest announcement in its author's words.
+    case news
 
     /// The sizes the style offers in the widget gallery.
     var families: [WidgetFamily] {
         switch self {
-        case .overview, .resetCalendar: return [.systemMedium, .systemLarge, .systemExtraLarge]
-        default: return [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
+        case .gauge: return [.systemSmall]
+        case .rings, .countdown, .best, .plans, .chance, .rhythm: return [.systemSmall, .systemMedium]
+        case .pace, .timeline, .versus, .news, .resetCalendar: return [.systemMedium, .systemLarge]
+        case .details, .codexResets: return [.systemMedium, .systemLarge, .systemExtraLarge]
         }
     }
 }
@@ -77,16 +114,44 @@ struct QuotaRingsWidget: Widget {
     var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlRings", style: .rings) }
 }
 
-struct QuotaCompactWidget: Widget {
-    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlCompact", style: .compact) }
+struct QuotaGaugeWidget: Widget {
+    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlGauge", style: .gauge) }
 }
 
-struct QuotaOverviewWidget: Widget {
-    var body: some WidgetConfiguration { resetConfiguration(kind: "QuotaControlOverview", style: .overview) }
+struct QuotaCountdownWidget: Widget {
+    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlCountdown", style: .countdown) }
 }
 
-struct QuotaUpcomingWidget: Widget {
-    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlUpcoming", style: .upcoming) }
+struct BestAccountWidget: Widget {
+    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlBest", style: .best) }
+}
+
+struct QuotaPaceWidget: Widget {
+    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlPace", style: .pace) }
+}
+
+struct QuotaTimelineWidget: Widget {
+    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlTimeline", style: .timeline) }
+}
+
+struct QuotaPlansWidget: Widget {
+    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlPlans", style: .plans) }
+}
+
+struct ResetChanceWidget: Widget {
+    var body: some WidgetConfiguration { resetConfiguration(kind: "QuotaControlResetChance", style: .chance) }
+}
+
+struct ResetVersusWidget: Widget {
+    var body: some WidgetConfiguration { glanceConfiguration(kind: "QuotaControlResetVersus", style: .versus) }
+}
+
+struct ResetRhythmWidget: Widget {
+    var body: some WidgetConfiguration { resetConfiguration(kind: "QuotaControlResetRhythm", style: .rhythm) }
+}
+
+struct ResetNewsWidget: Widget {
+    var body: some WidgetConfiguration { resetConfiguration(kind: "QuotaControlResetNews", style: .news) }
 }
 
 struct CodexResetsWidget: Widget {
@@ -204,35 +269,23 @@ struct ResetTimeline: AppIntentTimelineProvider {
 }
 
 extension QuotaWidgetStyle {
-    /// Whether the style draws the accounts' limits or the limits coming back: the limit widgets,
-    /// and the Overview when Settings gave it either part.
+    /// Whether the style draws the accounts' limits or the limits coming back.
     func drawsLimits(_ document: GlanceDocument) -> Bool {
         switch self {
-        case .details, .rings, .compact, .upcoming: return true
-        case .overview: return document.widget.has(.quota) || document.widget.has(.upcoming)
-        case .codexResets, .resetCalendar: return false
+        case .details, .rings, .gauge, .countdown, .best, .pace, .timeline, .plans: return true
+        case .codexResets, .resetCalendar, .chance, .versus, .rhythm, .news: return false
         }
     }
 
     /// Whether the style draws the accounts' rows, where a Codex account's reset credits carry "Dùng 1
-    /// lượt": Details, Compact, and the Overview when Settings gave it the limits.
-    func drawsAccountRows(_ document: GlanceDocument) -> Bool {
-        switch self {
-        case .details, .compact: return true
-        case .overview: return document.widget.has(.quota)
-        case .rings, .upcoming, .codexResets, .resetCalendar: return false
-        }
-    }
+    /// lượt": Details alone.
+    func drawsAccountRows(_ document: GlanceDocument) -> Bool { self == .details }
 
-    /// Whether the style draws the reset tracker: the reset widgets always, the Overview when
-    /// Settings gave it the reset part.
-    func drawsResets(_ document: GlanceDocument) -> Bool {
-        switch self {
-        case .codexResets, .resetCalendar: return true
-        case .overview: return document.widget.has(.resets)
-        case .details, .rings, .compact, .upcoming: return false
-        }
-    }
+    /// Whether the style draws a reset tracker.
+    func drawsResets(_ document: GlanceDocument) -> Bool { !drawsLimits(document) }
+
+    /// Whether the style draws the tracker's banked cards with their buttons.
+    var drawsBankedCards: Bool { self == .codexResets }
 }
 
 enum GlanceStore {
@@ -277,10 +330,17 @@ enum WidgetText {
         switch style {
         case .details: return vietnamese ? "Chi tiết" : "Details"
         case .rings: return vietnamese ? "Vòng tròn" : "Rings"
-        case .compact: return vietnamese ? "Gọn" : "Compact"
-        case .overview: return vietnamese ? "Tổng quan" : "Overview"
-        case .upcoming: return vietnamese ? "Sắp đặt lại" : "Coming Back"
-        case .codexResets: return vietnamese ? "Reset" : "Resets"
+        case .gauge: return vietnamese ? "Đồng hồ đo" : "Gauge"
+        case .countdown: return vietnamese ? "Đếm ngược" : "Countdown"
+        case .best: return vietnamese ? "Nên dùng" : "Use Now"
+        case .pace: return vietnamese ? "Nhịp dùng" : "Pace"
+        case .timeline: return vietnamese ? "Lịch hồi" : "Timeline"
+        case .plans: return vietnamese ? "Ngày hết kỳ" : "Plan Renewals"
+        case .chance: return vietnamese ? "Khả năng reset" : "Reset Chance"
+        case .versus: return vietnamese ? "Codex và Claude" : "Codex vs Claude"
+        case .rhythm: return vietnamese ? "Giờ hay reset" : "Reset Hours"
+        case .news: return vietnamese ? "Tin reset" : "Reset News"
+        case .codexResets: return vietnamese ? "Theo dõi reset" : "Reset Tracker"
         case .resetCalendar: return vietnamese ? "Lịch reset" : "Reset Calendar"
         }
     }
@@ -293,16 +353,46 @@ enum WidgetText {
                 : "Each Claude, Codex… account's limits with usage bars and reset times."
         case .rings:
             return vietnamese ? "Mỗi chỉ số một vòng tròn phần trăm." : "A percentage ring for every metric."
-        case .compact:
-            return vietnamese ? "Mỗi chỉ số một dòng, xem được nhiều tài khoản nhất." : "One line per metric, the most accounts at once."
-        case .overview:
+        case .gauge:
             return vietnamese
-                ? "Hạn mức các tài khoản cùng dự báo reset của Codex, Claude hoặc cả hai và các hạn mức sắp đặt lại."
-                : "Your limits beside the Codex, Claude or both reset forecasts and the limits coming back next."
-        case .upcoming:
+                ? "Hạn mức sắp cạn nhất, như đồng hồ xăng."
+                : "Your tightest limit, like a fuel gauge."
+        case .countdown:
             return vietnamese
-                ? "Các hạn mức sắp được đặt lại, sớm nhất lên trước, kèm giờ đặt lại."
-                : "The limits coming back next, soonest first, with their reset times."
+                ? "Còn bao lâu nữa thì hạn mức kế tiếp hồi lại."
+                : "How long until the next limits come back."
+        case .best:
+            return vietnamese
+                ? "Tài khoản còn nhiều hạn mức nhất lúc này, các tài khoản khác xếp hạng theo sau."
+                : "The account with the most left right now, the others ranked behind it."
+        case .pace:
+            return vietnamese
+                ? "Mức đã dùng so với thời gian đã qua: đang dùng quá nhanh hay còn dư."
+                : "Use against time gone by: burning too fast or with room to spare."
+        case .timeline:
+            return vietnamese
+                ? "Cả tuần tới trên một trục ngày, chấm tròn là lúc hạn mức hồi lại."
+                : "The coming week on one axis, a dot where each limit comes back."
+        case .plans:
+            return vietnamese
+                ? "Ngày hết kỳ của từng gói, như những tờ lịch."
+                : "When each plan's paid period ends, as calendar pages."
+        case .chance:
+            return vietnamese
+                ? "Khả năng có reset trong 24 giờ, 3 ngày và 7 ngày, vẽ bằng 100 chấm."
+                : "The chance of a reset within a day, three days and a week, in 100 dots."
+        case .versus:
+            return vietnamese
+                ? "Số lần reset mỗi tháng của Codex và Claude đặt cạnh nhau."
+                : "Codex and Claude resets side by side, month by month."
+        case .rhythm:
+            return vietnamese
+                ? "Mặt đồng hồ 24 giờ và các thứ hay có thông báo reset."
+                : "A 24-hour face and the weekdays reset announcements land on."
+        case .news:
+            return vietnamese
+                ? "Thông báo reset mới nhất, nguyên lời người đăng."
+                : "The latest reset announcement in its author's words."
         case .codexResets:
             return vietnamese
                 ? "Reset của Codex, Claude hoặc cả hai cùng lúc như tab Reset: lần reset gần nhất, reset đã báo và khả năng có reset."
@@ -355,16 +445,6 @@ enum WidgetText {
         return document.isVietnamese
             ? "Bật tab Reset trong Quota Control để xem dự báo reset Codex."
             : "Turn on the Reset tab in Quota Control to see the Codex reset forecast."
-    }
-
-    static func resetsTitle(_ document: GlanceDocument) -> String {
-        if document.widget.resetsProvider == .claude {
-            return document.resets?.title ?? document.claudeResetsTitle
-        }
-        if document.widget.resetsProvider == .both {
-            return document.labels.tabs.resets
-        }
-        return document.resets?.title ?? (document.isVietnamese ? "Reset Codex" : "Codex Resets")
     }
 }
 
@@ -422,7 +502,7 @@ struct GlanceWidgetView: View {
                         if style.drawsAccountRows(document) {
                             WidgetRedeemConfirmation(document: document.forWidget(entry.choice), now: entry.date)
                         }
-                        if style.drawsResets(document) {
+                        if style.drawsBankedCards {
                             WidgetBankedConfirmation(document: document.forWidget(entry.choice), now: entry.date)
                         }
                     }
@@ -442,20 +522,20 @@ struct GlanceWidgetView: View {
         let document = full.forWidget(entry.choice).reading(at: now)
         let providers = document.widget.visibleProviders
         switch style {
-        case .details, .rings, .compact:
+        case .details, .rings, .gauge, .countdown, .best, .pace, .timeline, .plans:
             if providers.isEmpty {
                 WidgetMessage(text: document.widget.empty)
-            } else if style == .details {
-                DetailsLayout(document: document, providers: providers, family: family, now: now, size: size)
-            } else if style == .rings {
-                RingsLayout(document: document, providers: providers, family: family, now: now, size: size)
             } else {
-                CompactLayout(document: document, providers: providers, family: family, now: now, size: size)
+                limits(document, providers: providers, now: now, size: size)
             }
-        case .overview:
-            OverviewLayout(document: document, providers: providers, family: family, now: now, size: size)
-        case .upcoming:
-            UpcomingLayout(document: document, family: family, now: now, size: size)
+        case .chance:
+            ChanceFieldLayout(document: document, shown: document.shownResets(document.widget.resetsProvider), family: family, now: now, size: size)
+        case .versus:
+            VersusLayout(document: full, family: family, size: size)
+        case .rhythm:
+            RhythmLayout(document: document, shown: document.shownResets(document.widget.resetsProvider), family: family, now: now, size: size)
+        case .news:
+            NewsLayout(document: document, shown: document.shownResets(document.widget.resetsProvider), family: family, now: now, size: size)
         case .codexResets:
             let shown = document.shownResets(document.widget.resetsProvider)
             if shown.contains(where: { $0.resets != nil }) {
@@ -474,6 +554,21 @@ struct GlanceWidgetView: View {
                 let message = WidgetText.resetsMessage(document)
                 WidgetMessage(text: message.text, symbol: "calendar", failed: message.failed)
             }
+        }
+    }
+
+    /// A widget reading the accounts' limits.
+    @ViewBuilder
+    private func limits(_ document: GlanceDocument, providers: [GlanceProvider], now: Date, size: CGSize) -> some View {
+        switch style {
+        case .rings: RingsLayout(document: document, providers: providers, family: family, now: now, size: size)
+        case .gauge: GaugeLayout(document: document, providers: providers, now: now, size: size)
+        case .countdown: CountdownLayout(document: document, providers: providers, family: family, now: now, size: size)
+        case .best: BestAccountLayout(document: document, providers: providers, family: family, now: now, size: size)
+        case .pace: PaceLayout(document: document, providers: providers, family: family, now: now, size: size)
+        case .timeline: TimelineLayout(document: document, providers: providers, family: family, now: now, size: size)
+        case .plans: PlansLayout(document: document, providers: providers, family: family, now: now, size: size)
+        default: DetailsLayout(document: document, providers: providers, family: family, now: now, size: size)
         }
     }
 }

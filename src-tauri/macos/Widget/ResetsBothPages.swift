@@ -1,6 +1,22 @@
 import SwiftUI
 import WidgetKit
 
+/// How much of the reset tracker a widget showing both trackers at once has room for.
+enum ResetsSummaryStyle {
+    /// A narrow column: the announced reset or the chance of one, and the time since the last.
+    case narrow
+    /// A band across the widget: the announced or last reset beside the three chances.
+    case band
+    /// A tall column: the announced reset, the last one and the three chances.
+    case column
+    /// Half a medium widget: the heading, the announced reset or the chance of one with the longer
+    /// spans in a line, and the time since the last.
+    case pair
+    /// Half a small widget: the mark beside the announced reset or the chance of one, then the
+    /// countdown or the time since the last.
+    case line
+}
+
 /// One reset tracker in brief, as much of it as `style` has room for.
 struct ResetsSummaryBody: View {
     let resets: GlanceResets
