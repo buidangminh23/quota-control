@@ -1,9 +1,12 @@
 //! Public data shown beside the user's own numbers: Codex reset announcements from
 //! codex-resets.com (which follows @thsottiaux on X), Claude reset announcements from
-//! claude-resets.com (which follows @ClaudeDevs on X), model benchmark scores from Epoch AI and
+//! claude-resets.com supplemented by clauderesets.com RSS, model benchmark scores from Epoch AI and
 //! human-preference leaderboards from Arena and 3D Arena. Only these fixed addresses are fetched:
-//! the popup names a feed, never a URL. Each body is validated, cached on disk with its ETag and
-//! refreshed on its own schedule, so the tabs work offline and one slow source never blocks another.
+//! the popup names a feed, never a URL. Validated bodies are cached on disk for offline use.
+//! The two Claude sources share a body but honour rate limits independently.
+
+#[path = "claude_rss.rs"]
+mod claude_rss;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -155,6 +158,8 @@ struct StoredFeed {
     /// The source asked (`Retry-After`) not to be called again before this time.
     #[serde(default)]
     retry_after: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rss_retry_after: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -273,7 +278,7 @@ impl PublicFeeds {
         let mut next = previous.clone();
         next.checked_at = Some(now);
         next.retry_after = None;
-        match self.fetch(name, &previous, now).await {
+        match self.fetch(name, &mut next, now).await {
             Ok(Fetched::Unchanged) => {
                 next.verified_at = Some((self.clock)());
                 next.error = None;
@@ -332,10 +337,9 @@ impl PublicFeeds {
     async fn fetch(
         &self,
         name: FeedName,
-        previous: &StoredFeed,
+        stored: &mut StoredFeed,
         now: DateTime<Utc>,
     ) -> Result<Fetched, FetchFailure> {
-        let etag = previous.etag.as_deref();
         if name == FeedName::Arena {
             return self
                 .fetch_arena()
@@ -344,11 +348,14 @@ impl PublicFeeds {
                 .map_err(FetchFailure::from);
         }
         if name == FeedName::ClaudeResets {
-            return self
-                .fetch_claude_resets(previous, now)
-                .await
-                .map(|body| Fetched::Body { body, etag: None });
+            let mut catalog = self.fetch_claude_resets(stored, now).await?;
+            self.supplement_claude_resets(&mut catalog, stored).await;
+            return Ok(Fetched::Body {
+                body: catalog.to_string(),
+                etag: None,
+            });
         }
+        let etag = stored.etag.as_deref();
         let mut request = HttpRequest::get(name.url()).timeout(TIMEOUT);
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
@@ -419,7 +426,7 @@ impl PublicFeeds {
         &self,
         previous: &StoredFeed,
         now: DateTime<Utc>,
-    ) -> Result<String, FetchFailure> {
+    ) -> Result<Value, FetchFailure> {
         let live = self
             .claude_catalog(FeedName::ClaudeResets.url(), true)
             .await;
@@ -436,7 +443,7 @@ impl PublicFeeds {
         }
     }
 
-    async fn claude_catalog(&self, url: &str, live: bool) -> Result<String, FetchFailure> {
+    async fn claude_catalog(&self, url: &str, live: bool) -> Result<Value, FetchFailure> {
         let limit = FeedName::ClaudeResets.max_bytes();
         let response = self.get(HttpRequest::get(url), limit).await?;
         let text = successful_text(&response, limit)?;
@@ -611,7 +618,7 @@ fn is_cursor(value: &str) -> bool {
 /// announcements, who posts them, whether the site's detector is up to date and which entries
 /// still await its review. The Codex side (read from codex-resets.com itself) and every time that
 /// moves with each poll are left out, so the stored body only changes when the catalog does.
-fn claude_catalog(body: &str, live: bool) -> Option<String> {
+fn claude_catalog(body: &str, live: bool) -> Option<Value> {
     let root: Value = serde_json::from_str(body).ok()?;
     let provider = root["providers"]["claude"].as_object()?;
     let listed: Vec<&Value> = provider
@@ -631,7 +638,23 @@ fn claude_catalog(body: &str, live: bool) -> Option<String> {
                 .iter()
                 .filter(|key| event[**key].is_string())
                 .map(|key| ((*key).to_owned(), event[*key].clone()));
-            Value::Object(kept.collect())
+            let mut reduced = Value::Object(kept.collect());
+            if let Some(deadlines) = event["bankedDeadlines"].as_array() {
+                let valid: Vec<_> = deadlines
+                    .iter()
+                    .filter_map(|entry| {
+                        let scope = entry["scope"].as_str()?.trim();
+                        let until = entry["usableUntil"].as_str()?;
+                        DateTime::parse_from_rfc3339(until).ok()?;
+                        (!scope.is_empty())
+                            .then(|| serde_json::json!({"scope": scope, "usableUntil": until}))
+                    })
+                    .collect();
+                if !valid.is_empty() {
+                    reduced["bankedDeadlines"] = Value::Array(valid);
+                }
+            }
+            reduced
         })
         .collect();
     if events.is_empty() {
@@ -644,18 +667,15 @@ fn claude_catalog(body: &str, live: bool) -> Option<String> {
     };
     let named = |key: &str| provider.get(key).and_then(text);
     let meta = &root["meta"];
-    Some(
-        serde_json::json!({
-            "account": named("account"),
-            "product": named("product"),
-            "events": events,
-            "live": live,
-            "detector": text(&meta["detector"]["status"]),
-            "provisionalEventIds": ids(&meta["provisionalEventIds"]),
-            "provisionalPolicyIds": ids(&meta["provisionalPolicyIds"]),
-        })
-        .to_string(),
-    )
+    Some(serde_json::json!({
+        "account": named("account"),
+        "product": named("product"),
+        "events": events,
+        "live": live,
+        "detector": text(&meta["detector"]["status"]),
+        "provisionalEventIds": ids(&meta["provisionalEventIds"]),
+        "provisionalPolicyIds": ids(&meta["provisionalPolicyIds"]),
+    }))
 }
 
 /// The `limit` newest announcements by their date, in the order the site listed them. The dates
@@ -779,7 +799,7 @@ mod tests {
             assert_eq!(request.url, url);
             let max_bytes = if url == FeedName::Arena.url() {
                 4096
-            } else if url.starts_with(ARENA_ROOT) {
+            } else if url.starts_with(ARENA_ROOT) || url == RSS_URL {
                 256 * 1024
             } else if url == CLAUDE_RESETS_DATASET {
                 FeedName::ClaudeResets.max_bytes()
@@ -1265,6 +1285,227 @@ mod tests {
         )
     }
 
+    const RSS_URL: &str = "https://clauderesets.com/feed.xml";
+    const HOLIDAY: &str = r#"<item>
+        <link>https://clauderesets.com/resets/2026-12-21-holiday-reset-2x-usage</link>
+        <pubDate>Mon, 21 Dec 2026 20:37:46 GMT</pubDate>
+        <dc:creator>@AnthropicAI (Anthropic)</dc:creator>
+        <description>Use Anthropic&apos;s credit by December 24, 2026 at 11:59 PM PT. Double usage until January 3, 2027 at 4:00 PM PT. Subscriber-redeemed reset credit. Stated expiry: 2026-12-24. Check Claude. Announced on 2026-12-21 (exact time not established). Audience: Pro before December 21 at 10 a.m. PT. Windows: five_hour, weekly. Source: @AnthropicAI https://support.claude.com/en/articles/19096155</description>
+    </item>"#;
+    const DUET: &str = r#"<item>
+        <link>https://clauderesets.com/resets/2026-10-21-claude-duet-reset</link>
+        <pubDate>Wed, 21 Oct 2026 19:09:37 GMT</pubDate>
+        <dc:creator>@AnthropicAI (Anthropic)</dc:creator>
+        <description>Duet &quot;Reset for free&quot; by December 15, 2026. Subscriber-redeemed reset credit. Stated expiry: 2026-12-15. Audience: US preview members. Windows: weekly. Corrected (2026-11-10): New deadline. Source: @AnthropicAI https://support.claude.com/en/articles/17631495</description>
+    </item>"#;
+    const FABLE: &str = r#"<item>
+        <link>https://clauderesets.com/resets/2026-11-09-fable</link>
+        <pubDate>Mon, 09 Nov 2026 19:04:19 GMT</pubDate>
+        <dc:creator>@ClaudeDevs (ClaudeDevs)</dc:creator>
+        <description>Reset for all. Audience: all. Windows: weekly. Source: @ClaudeDevs https://x.com/ClaudeDevs/status/2119868704544711108</description>
+    </item>"#;
+
+    fn rss(items: &str) -> String {
+        format!(
+            r#"<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>{items}</channel></rss>"#
+        )
+    }
+
+    fn events(snapshot: &FeedSnapshot) -> Vec<Value> {
+        let body: Value = serde_json::from_str(snapshot.body.as_deref().unwrap()).unwrap();
+        body["events"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn claude_keeps_plan_deadlines_and_appends_only_missing_resets() {
+        let root = tempfile::tempdir().unwrap();
+        let name = FeedName::ClaudeResets;
+        let live = r#"{"providers":{"claude":{"events":[
+            {"id":"2119873095129550880","kind":"reset","date":"2026-11-09T19:21:45Z","bankedDeadlines":[
+                {"scope":"Pro","usableUntil":"2026-11-17T07:59:00Z","conditions":["One"]},
+                {"scope":"Max","usableUntil":"2027-03-09T07:59:00Z"},
+                null,{"scope":"Pro"},{"usableUntil":1,"scope":"Bad"},{"scope":"","usableUntil":"2026-11-17T07:59:00Z"}
+            ]},
+            {"id":"7","kind":"reset","date":"2026-09-01T00:00:00Z","bankedDeadlines":[{}]},
+            {"id":"8","kind":"policy","date":"2026-12-21T20:37:46Z"}
+        ]}}}"#;
+        let by_id = FABLE
+            .replace("2119868704544711108", "7")
+            .replace("2026-11-09-fable", "another")
+            .replace("Mon, 09 Nov", "Tue, 01 Dec");
+        let xml = rss(&format!("{HOLIDAY}{DUET}{FABLE}{by_id}"));
+        let http = Script::new(vec![
+            (name.url(), ok(live, None)),
+            (RSS_URL, ok(&xml, Some("a"))),
+            (name.url(), ok(live, None)),
+            (
+                RSS_URL,
+                ok(
+                    &xml.replace("<channel>", "<channel><title>New</title>"),
+                    Some("b"),
+                ),
+            ),
+        ]);
+        let store = feeds(root.path(), http, Arc::new(AtomicI64::new(0)));
+        let (first, changed) = store.refresh(name, false).await;
+        assert!(changed && first.error.is_none());
+        let rows = events(&first);
+        assert_eq!(
+            rows[0]["bankedDeadlines"],
+            serde_json::json!([
+                {"scope":"Pro","usableUntil":"2026-11-17T07:59:00Z"},
+                {"scope":"Max","usableUntil":"2027-03-09T07:59:00Z"}
+            ])
+        );
+        assert!(rows[1].get("bankedDeadlines").is_none());
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            rows[3],
+            serde_json::json!({
+                "id":"2026-12-21-holiday-reset-2x-usage", "date":"2026-12-21T20:37:46Z",
+                "kind":"reset","resetType":"banked","usableUntil":"2026-12-25T07:59:00Z",
+                "account":"AnthropicAI","scope":"Pro before December 21 at 10 a.m. PT",
+                "note":"Use Anthropic's credit by December 24, 2026 at 11:59 PM PT. Double usage until January 3, 2027 at 4:00 PM PT.",
+                "url":"https://support.claude.com/en/articles/19096155",
+                "verification":"curated","tracker":"clauderesets.com"
+            })
+        );
+        assert_eq!(rows[4]["id"], "2026-10-21-claude-duet-reset");
+        assert_eq!(
+            rows[4]["note"],
+            "Duet \"Reset for free\" by December 15, 2026."
+        );
+        assert_eq!(rows[4]["usableUntil"], "2026-12-16T07:59:00Z");
+        let (same, changed) = store.refresh(name, false).await;
+        assert!(!changed);
+        assert_eq!(same.body, first.body);
+    }
+
+    #[tokio::test]
+    async fn published_catalog_uses_pacific_daylight_time_and_only_trusted_links() {
+        let root = tempfile::tempdir().unwrap();
+        let name = FeedName::ClaudeResets;
+        let published = claude_answer("now", &[("7", "Reset.")], &[]);
+        let summer = HOLIDAY
+            .replace(
+                "December 24, 2026 at 11:59 PM",
+                "June 24, 2027 at 2:00 p.m.",
+            )
+            .replace("2026-12-24", "2027-06-24")
+            .replace("support.claude.com", "support.claude.com.evil.test");
+        let other = FABLE
+            .replace("https://x.com", "http://x.com")
+            .replace("https://clauderesets.com", "https://evil.test");
+        let http = Script::new(vec![
+            (name.url(), status(503)),
+            (CLAUDE_RESETS_DATASET, ok(&published, None)),
+            (RSS_URL, ok(&rss(&format!("{summer}{other}")), None)),
+        ]);
+        let store = feeds(root.path(), http, Arc::new(AtomicI64::new(0)));
+        let rows = events(&store.refresh(name, false).await.0);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["usableUntil"], "2027-06-24T21:00:00Z");
+        assert_eq!(
+            rows[1]["url"],
+            "https://clauderesets.com/resets/2026-12-21-holiday-reset-2x-usage"
+        );
+        assert_eq!(rows[2]["note"], "Reset for all.");
+        for key in ["url", "resetType", "usableUntil"] {
+            assert!(rows[2].get(key).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn rss_caps_the_number_of_items_and_only_dates_stated_credits() {
+        let root = tempfile::tempdir().unwrap();
+        let name = FeedName::ClaudeResets;
+        let live = claude_answer("now", &[("7", "Reset.")], &[]);
+        let undated = DUET.replace("Stated expiry: 2026-12-15.", "");
+        let items = (0..101)
+            .map(|index| undated.replace("claude-duet-reset", &format!("duet-{index}")))
+            .collect::<String>();
+        let http = Script::new(vec![
+            (name.url(), ok(&live, None)),
+            (RSS_URL, ok(&rss(&items), None)),
+        ]);
+        let store = feeds(root.path(), http, Arc::new(AtomicI64::new(0)));
+        let rows = events(&store.refresh(name, false).await.0);
+        assert_eq!(rows.len(), 101);
+        assert_eq!(rows[100]["id"], "2026-10-21-duet-99");
+        assert_eq!(rows[100]["resetType"], "banked");
+        assert!(rows[100].get("usableUntil").is_none());
+    }
+
+    #[tokio::test]
+    async fn bad_rss_keeps_cached_resets_and_rechecks_them_against_the_new_catalog() {
+        let root = tempfile::tempdir().unwrap();
+        let name = FeedName::ClaudeResets;
+        let live = claude_answer("now", &[("7", "Reset.")], &[]);
+        let updated = claude_answer("now", &[("2119868704544711108", "Reset.")], &[])
+            .replace("2026-09-22T16:44:06Z", "2026-12-21T08:37:46Z");
+        let xml = rss(&format!("{HOLIDAY}{DUET}{FABLE}"));
+        let mut script = vec![(name.url(), ok(&live, None)), (RSS_URL, ok(&xml, None))];
+        for bad in [
+            rss(DUET).replace("</rss>", ""),
+            format!(r#"<!DOCTYPE rss [<!ENTITY x "test">]>{}"#, rss(DUET)),
+            rss(&DUET.replace("Duet", "&bogus;")),
+            format!("{}{}", rss(DUET), " ".repeat(256 * 1024)),
+        ] {
+            script.extend([(name.url(), ok(&live, None)), (RSS_URL, ok(&bad, None))]);
+        }
+        script.extend([(name.url(), ok(&updated, None)), (RSS_URL, status(503))]);
+        let http = Script::new(script);
+        let store = feeds(root.path(), http, Arc::new(AtomicI64::new(0)));
+        let first = store.refresh(name, false).await.0;
+        assert_eq!(events(&first).len(), 4);
+        for _ in 0..4 {
+            let (same, changed) = store.refresh(name, false).await;
+            assert!(!changed && same.error.is_none());
+            assert_eq!(same.body, first.body);
+        }
+        let (next, changed) = store.refresh(name, false).await;
+        assert!(changed && next.error.is_none());
+        assert_eq!(events(&next).len(), 2);
+        assert_eq!(events(&next)[1]["id"], "2026-10-21-claude-duet-reset");
+    }
+
+    #[tokio::test]
+    async fn rss_holds_survive_restart_without_holding_the_catalog() {
+        for (limited, wait) in [
+            (status(429), 300),
+            (status_with(429, "retry-after", "900"), 900),
+            (status_with(503, "retry-after", "600"), 600),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let name = FeedName::ClaudeResets;
+            let seconds = Arc::new(AtomicI64::new(0));
+            let live = claude_answer("now", &[("7", "Reset.")], &[]);
+            let http = Script::new(vec![
+                (name.url(), ok(&live, None)),
+                (RSS_URL, ok(&rss(HOLIDAY), None)),
+                (name.url(), ok(&live, None)),
+                (RSS_URL, limited),
+                (name.url(), ok(&live, None)),
+                (name.url(), ok(&live, None)),
+                (RSS_URL, ok(&rss(DUET), None)),
+            ]);
+            let store = feeds(root.path(), http.clone(), seconds.clone());
+            let first = store.refresh(name, false).await.0;
+            seconds.store(300, Ordering::SeqCst);
+            let limited = store.refresh(name, false).await.0;
+            assert!(limited.error.is_none());
+            assert_eq!(limited.body, first.body);
+            let restarted = feeds(root.path(), http.clone(), seconds.clone());
+            seconds.store(300 + wait - 1, Ordering::SeqCst);
+            assert_eq!(restarted.refresh(name, true).await.0.body, first.body);
+            seconds.store(300 + wait, Ordering::SeqCst);
+            let (next, changed) = restarted.refresh(name, false).await;
+            assert!(changed && next.error.is_none());
+            assert_eq!(events(&next)[1]["id"], "2026-10-21-claude-duet-reset");
+            assert_eq!(http.seen.lock().unwrap().len(), 7);
+        }
+    }
+
     #[tokio::test]
     async fn claude_catalog_keeps_its_own_side_and_only_changes_with_the_data() {
         let root = tempfile::tempdir().unwrap();
@@ -1279,8 +1520,11 @@ mod tests {
         );
         let http = Script::new(vec![
             (url, ok(&first, None)),
+            (RSS_URL, status(503)),
             (url, ok(&polled, None)),
+            (RSS_URL, status(503)),
             (url, ok(&detected, None)),
+            (RSS_URL, status(503)),
         ]);
         let store = feeds(root.path(), http.clone(), seconds.clone());
         let (snapshot, changed) = store.refresh(FeedName::ClaudeResets, false).await;
@@ -1320,6 +1564,7 @@ mod tests {
         let http = Script::new(vec![
             (url, status(503)),
             (CLAUDE_RESETS_DATASET, ok(dataset, Some("d1"))),
+            (RSS_URL, status(503)),
             (url, ok("<html>maintenance</html>", None)),
             (CLAUDE_RESETS_DATASET, status(500)),
             (url, status_with(429, "retry-after", "900")),
@@ -1344,7 +1589,7 @@ mod tests {
         seconds.store(600, Ordering::SeqCst);
         let (limited, _) = store.refresh(FeedName::ClaudeResets, false).await;
         assert_eq!(limited.error.as_deref(), Some("HTTP 429"));
-        assert_eq!(http.seen.lock().unwrap().len(), 5);
+        assert_eq!(http.seen.lock().unwrap().len(), 6);
         seconds.store(600 + 899, Ordering::SeqCst);
         assert!(!store.due(FeedName::ClaudeResets).await);
         seconds.store(600 + 900, Ordering::SeqCst);
@@ -1364,9 +1609,11 @@ mod tests {
         let published = claude_answer("2026-09-29T00:00:00Z", &[("7", "Reset for all.")], &[]);
         let http = Script::new(vec![
             (url, ok(&live, None)),
+            (RSS_URL, status(503)),
             (url, status(503)),
             (url, status(503)),
             (CLAUDE_RESETS_DATASET, ok(&published, None)),
+            (RSS_URL, status(503)),
         ]);
         let store = feeds(root.path(), http.clone(), seconds.clone());
         let (first, _) = store.refresh(FeedName::ClaudeResets, false).await;
@@ -1376,7 +1623,7 @@ mod tests {
         assert!(!changed && !down.stale);
         assert_eq!(down.error.as_deref(), Some("HTTP 503"));
         assert_eq!(down.body, first.body);
-        assert_eq!(http.seen.lock().unwrap().len(), 2);
+        assert_eq!(http.seen.lock().unwrap().len(), 3);
 
         seconds.store(24 * 3600, Ordering::SeqCst);
         let (older, changed) = store.refresh(FeedName::ClaudeResets, false).await;
@@ -1384,7 +1631,7 @@ mod tests {
         let body: Value = serde_json::from_str(older.body.as_deref().unwrap()).unwrap();
         assert_eq!(body["live"], false);
         assert_eq!(body["events"].as_array().unwrap().len(), 1);
-        assert_eq!(http.seen.lock().unwrap().len(), 4);
+        assert_eq!(http.seen.lock().unwrap().len(), 6);
     }
 
     #[tokio::test]
@@ -1443,8 +1690,7 @@ mod tests {
                 events.join(",")
             )
         };
-        let ids = |body: String| -> Vec<String> {
-            let body: Value = serde_json::from_str(&body).unwrap();
+        let ids = |body: Value| -> Vec<String> {
             let events = body["events"].as_array().unwrap();
             events
                 .iter()

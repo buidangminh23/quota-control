@@ -27,10 +27,13 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+chrono-tz = "0.10"
 futures.workspace = true
 iana-time-zone = "0.1"
 parking_lot.workspace = true
 quick-xml = "0.42"
+regex.workspace = true
+roxmltree = "0.21"
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
