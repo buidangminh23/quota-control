@@ -295,22 +295,19 @@ export const en: Messages = {
       "Readings sit either side of the notch, or in a pill in the menu bar on screens without one. Expand it for every account, click to open Quota Control.",
     desktopWidget: "Add a Widget",
     desktopWidgetNote:
-      "Right-click the desktop, choose Edit Widgets and search for Quota Control. There are three styles: Details (usage bars and reset times), Rings (percentage gauges) and Compact (one line per metric), each in four sizes.",
+      "Right-click the desktop, choose Edit Widgets and search for Quota Control. Each widget answers one question: which account to use, how long until a limit comes back, whether you are burning too fast, which plan renews next, how likely a reset is…",
     desktopWidgetKindsNote:
-      "To keep them separate, add the Resets, Reset Calendar or Coming Back widget; to combine them, add Overview and choose the parts it combines right below.",
+      "For limits there are Use Now, Gauge, Rings, Countdown, Pace, Timeline, Plan Renewals and Details; for resets, Reset Chance, Codex vs Claude, Reset Hours, Reset News, Reset Calendar and Reset Tracker.",
     glanceGroup: (group) => ({ closed: "Closed", open: "Open", behavior: "Behavior", content: "Content" })[group],
     glanceTabName: (view, provider) => ({ quota: "Limits", resets: provider === "both" ? RESETS_TAB : `${RESET_OWNERS[provider]} Resets`, upcoming: "Coming Back" })[view],
-    glanceTabs: (surface) => (surface === "island" ? "Tabs When Open" : "Overview Widget Shows"),
-    glanceTabsNote: (surface) =>
-      surface === "island"
-        ? "Click to turn a tab on or off; at least one stays on. With both Codex Resets and Claude Resets on, the two forecasts share one Resets tab. Each tab has its own options in the list below."
-        : "Choose the parts the Overview widget combines; with both Codex Resets and Claude Resets on, its reset part shows both. The single widgets follow each part's options below.",
+    glanceTabs: "Tabs When Open",
+    glanceTabsNote:
+      "Click to turn a tab on or off; at least one stays on. With both Codex Resets and Claude Resets on, the two forecasts share one Resets tab. Each tab has its own options in the list below.",
     glanceWidgetScope: (view) =>
       ({
-        quota: "Applies to the Details, Rings, Compact and Overview widgets.",
+        quota: "Applies to the widgets about limits.",
         resets:
-          "Applies to the Resets, Reset Calendar and Overview widgets left on As in Quota Control. To have one widget show Codex, Claude or Both on its own, right-click it and choose to edit the widget.",
-        upcoming: "Applies to the Coming Back and Overview widgets.",
+          "Applies to the reset widgets left on As in Quota Control. To have one widget show Codex, Claude or Both on its own, right-click it and choose to edit the widget.",
       })[view],
     glanceTabOff: "Tab off",
     glancePresets: "Quick Pick",

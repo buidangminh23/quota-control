@@ -154,7 +154,7 @@ export interface GlanceSurfaceSettings {
   showResets: boolean;
   /** Accounts without readings (signed out, session expired) still get a line saying why. */
   showProblems: boolean;
-  /** The views shown, in order, never empty: the open island's tabs, the Overview widget's parts. */
+  /** The views shown, in order, never empty: the open island's tabs. The widgets each draw their own. */
   tabs: IslandView[];
   /** The parts of the reset tracker shown. */
   resetParts: ResetParts;

@@ -388,7 +388,7 @@ export interface GlanceWidget {
   shows: GlanceShows;
   /** What an empty widget says, worded for the chosen content. */
   empty: string;
-  /** The parts of the Overview widget, in order. */
+  /** The views the widgets' settings keep, in order; no widget combines them now. */
   tabs: IslandView[];
   /** The parts of the reset tracker the reset widgets and the Overview show. */
   resetParts: ResetParts;

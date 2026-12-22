@@ -16,9 +16,9 @@ vi.mock("@/strip/useTaskbarStrip", () => ({ useTaskbarStrip: () => {} }));
 const CODEX_OFF = "Chưa có số liệu: bật tab Reset hoặc thông báo khi Codex reset.";
 const CLAUDE_OFF = "Chưa có số liệu: bật tab Reset hoặc thông báo khi Claude reset.";
 const RESETS_SCOPE =
-  "Áp dụng cho widget Reset, Lịch reset và Tổng quan đang để Như trong Quota Control. Muốn một widget hiện riêng Codex, Claude hoặc Cả hai thì bấm chuột phải vào widget đó rồi chọn sửa widget.";
+  "Áp dụng cho các widget về reset đang để Như trong Quota Control. Muốn một widget hiện riêng Codex, Claude hoặc Cả hai thì bấm chuột phải vào widget đó rồi chọn sửa widget.";
 const RESETS_SCOPE_EN =
-  "Applies to the Resets, Reset Calendar and Overview widgets left on As in Quota Control. To have one widget show Codex, Claude or Both on its own, right-click it and choose to edit the widget.";
+  "Applies to the reset widgets left on As in Quota Control. To have one widget show Codex, Claude or Both on its own, right-click it and choose to edit the widget.";
 const CLAUDE_WINGS = [
   "Reset Claude · Hạn dùng lượt để dành",
   "Reset Claude · Khả năng 24 giờ tới",
@@ -93,8 +93,8 @@ describe("whose reset tracker the island and the widgets show", () => {
     const island = section("Dynamic Island");
     const widget = section("Widget màn hình");
     for (const surface of [island, widget]) {
-      expect(within(surface).getByRole("checkbox", { name: "Reset Codex" })).toBeChecked();
-      expect(within(surface).getByRole("checkbox", { name: "Reset Claude" })).not.toBeChecked();
+      expect(within(surface).getByRole("button", { name: /^Reset Codex/ })).toBeInTheDocument();
+      expect(within(surface).queryByRole("button", { name: /^Reset Claude/ })).not.toBeInTheDocument();
       fireEvent.click(within(surface).getByRole("button", { name: /^Reset Codex/ }));
       expect(within(surface).getByText("Reset của")).toBeInTheDocument();
       expect(within(surface).getByRole("radio", { name: "Như tab Reset" })).toBeChecked();
@@ -115,8 +115,8 @@ describe("whose reset tracker the island and the widgets show", () => {
     const widget = section("Widget màn hình");
     act(() => updateSettings({ resetsProvider: "claude" }));
     for (const surface of [island, widget]) {
-      expect(within(surface).getByRole("checkbox", { name: "Reset Claude" })).toBeChecked();
-      expect(within(surface).getByRole("checkbox", { name: "Reset Codex" })).not.toBeChecked();
+      expect(within(surface).getByRole("button", { name: /^Reset Claude/ })).toBeInTheDocument();
+      expect(within(surface).queryByRole("button", { name: /^Reset Codex/ })).not.toBeInTheDocument();
       fireEvent.click(within(surface).getByRole("button", { name: /^Reset Claude/ }));
       expect(within(surface).getByRole("radio", { name: "Như tab Reset" })).toBeChecked();
     }
@@ -125,9 +125,9 @@ describe("whose reset tracker the island and the widgets show", () => {
     fireEvent.click(within(island).getByRole("radio", { name: "Codex" }));
     expect(useApp.getState().settings.island.resetsProvider).toBe("codex");
     expect(within(island).getByRole("checkbox", { name: "Reset Codex" })).toBeChecked();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Claude" })).toBeChecked();
+    expect(within(widget).getByRole("button", { name: /^Reset Claude/ })).toBeInTheDocument();
     act(() => updateSettings({ resetsProvider: "codex" }));
-    expect(within(widget).getByRole("checkbox", { name: "Reset Codex" })).toBeChecked();
+    expect(within(widget).getByRole("button", { name: /^Reset Codex/ })).toBeInTheDocument();
 
     fireEvent.click(within(island).getByRole("radio", { name: "Như tab Reset" }));
     expect(useApp.getState().settings.island.resetsProvider).toBe("app");
@@ -157,9 +157,9 @@ describe("whose reset tracker the island and the widgets show", () => {
     expect(within(island).getByRole("button", { name: /^Reset Claude/ })).toHaveAttribute("aria-expanded", "true");
     expect(within(island).getByRole("checkbox", { name: "Reset Codex" })).not.toBeChecked();
     expect(within(island).queryByRole("button", { name: /^Reset Codex/ })).not.toBeInTheDocument();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Codex" })).toBeChecked();
     expect(within(widget).getByRole("button", { name: /^Reset Codex/ })).toBeInTheDocument();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Claude" })).not.toBeChecked();
+    expect(within(widget).getByRole("button", { name: /^Reset Codex/ })).toBeInTheDocument();
+    expect(within(widget).queryByRole("button", { name: /^Reset Claude/ })).not.toBeInTheDocument();
     expect(within(widget).queryByRole("button", { name: /^Reset Claude/ })).not.toBeInTheDocument();
 
     await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
@@ -182,10 +182,10 @@ describe("whose reset tracker the island and the widgets show", () => {
 
     expect(useApp.getState().settings.widget.resetsProvider).toBe("claude");
     expect(useApp.getState().settings.island.resetsProvider).toBe("app");
-    expect(within(widget).getByRole("checkbox", { name: "Reset Claude" })).toBeChecked();
+    expect(within(widget).getByRole("button", { name: /^Reset Claude/ })).toBeInTheDocument();
     expect(within(widget).getByRole("button", { name: /^Reset Claude/ })).toHaveAttribute("aria-expanded", "true");
     expect(within(widget).getByText(RESETS_SCOPE)).toBeInTheDocument();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Codex" })).not.toBeChecked();
+    expect(within(widget).queryByRole("button", { name: /^Reset Codex/ })).not.toBeInTheDocument();
     expect(within(widget).queryByRole("button", { name: /^Reset Codex/ })).not.toBeInTheDocument();
     expect(within(widget).queryByText(/Lịch reset Codex|cả ba/)).not.toBeInTheDocument();
     expect(within(island).getByRole("checkbox", { name: "Reset Codex" })).toBeChecked();
@@ -205,8 +205,8 @@ describe("whose reset tracker the island and the widgets show", () => {
     expect(useApp.getState().settings.widget.resetsProvider).toBe("both");
     expect(useApp.getState().settings.island.resetsProvider).toBe("app");
     expect(within(widget).getByRole("radio", { name: "Cả hai" })).toBeChecked();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Codex" })).toBeChecked();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Claude" })).toBeChecked();
+    expect(within(widget).queryByRole("button", { name: /^Reset Codex/ })).not.toBeInTheDocument();
+    expect(within(widget).queryByRole("button", { name: /^Reset Claude/ })).not.toBeInTheDocument();
     expect(within(widget).getByRole("button", { name: /^Reset/ })).toHaveAttribute("aria-expanded", "true");
     expect(within(island).getByRole("checkbox", { name: "Reset Codex" })).toBeChecked();
     await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
@@ -220,8 +220,8 @@ describe("whose reset tracker the island and the widgets show", () => {
     expect(within(widget).getByRole("radio", { name: "Cả hai" })).toBeChecked();
 
     fireEvent.click(within(widget).getByRole("radio", { name: "Claude" }));
-    expect(within(widget).getByRole("checkbox", { name: "Reset Claude" })).toBeChecked();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Codex" })).not.toBeChecked();
+    expect(within(widget).getByRole("button", { name: /^Reset Claude/ })).toBeInTheDocument();
+    expect(within(widget).queryByRole("button", { name: /^Reset Codex/ })).not.toBeInTheDocument();
   });
 
   it("turns either tracker on and off from its own chip, both on sharing one reset view", async () => {
@@ -256,22 +256,22 @@ describe("whose reset tracker the island and the widgets show", () => {
 
   it("keeps the last view on, whichever tracker chips hold it", async () => {
     await openSettings();
-    const widget = section("Widget màn hình");
-    fireEvent.click(within(widget).getByRole("checkbox", { name: "Hạn mức" }));
-    fireEvent.click(within(widget).getByRole("checkbox", { name: "Sắp đặt lại" }));
-    expect(useApp.getState().settings.widget.tabs).toEqual(["resets"]);
-    expect(within(widget).getByRole("checkbox", { name: "Reset Codex" })).toBeDisabled();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Claude" })).toBeEnabled();
+    const island = section("Dynamic Island");
+    fireEvent.click(within(island).getByRole("checkbox", { name: "Hạn mức" }));
+    fireEvent.click(within(island).getByRole("checkbox", { name: "Sắp đặt lại" }));
+    expect(useApp.getState().settings.island.tabs).toEqual(["resets"]);
+    expect(within(island).getByRole("checkbox", { name: "Reset Codex" })).toBeDisabled();
+    expect(within(island).getByRole("checkbox", { name: "Reset Claude" })).toBeEnabled();
 
-    fireEvent.click(within(widget).getByRole("checkbox", { name: "Reset Claude" }));
-    expect(useApp.getState().settings.widget.resetsProvider).toBe("both");
-    expect(within(widget).getByRole("checkbox", { name: "Reset Codex" })).toBeEnabled();
-    expect(within(widget).getByRole("checkbox", { name: "Reset Claude" })).toBeEnabled();
+    fireEvent.click(within(island).getByRole("checkbox", { name: "Reset Claude" }));
+    expect(useApp.getState().settings.island.resetsProvider).toBe("both");
+    expect(within(island).getByRole("checkbox", { name: "Reset Codex" })).toBeEnabled();
+    expect(within(island).getByRole("checkbox", { name: "Reset Claude" })).toBeEnabled();
 
-    fireEvent.click(within(widget).getByRole("checkbox", { name: "Reset Codex" }));
-    expect(useApp.getState().settings.widget.resetsProvider).toBe("claude");
-    expect(useApp.getState().settings.widget.tabs).toEqual(["resets"]);
-    expect(within(widget).getByRole("checkbox", { name: "Reset Claude" })).toBeDisabled();
+    fireEvent.click(within(island).getByRole("checkbox", { name: "Reset Codex" }));
+    expect(useApp.getState().settings.island.resetsProvider).toBe("claude");
+    expect(useApp.getState().settings.island.tabs).toEqual(["resets"]);
+    expect(within(island).getByRole("checkbox", { name: "Reset Claude" })).toBeDisabled();
   });
 
   it("says a tracker has no data only while the Reset tab and that tracker's notifications are both off", async () => {
@@ -372,15 +372,28 @@ describe("the widgets' names in the widget gallery", () => {
     return language === "vi" ? match[1]! : match[2]!;
   };
 
-  it("name the reset widgets for either tracker, as the Settings notes do", () => {
+  const bundled = (bundle: string) => {
+    const body = new RegExp(`struct ${bundle}: WidgetBundle \\{[\\s\\S]*?\\n\\}`).exec(swift)?.[0] ?? "";
+    return [...body.matchAll(/(\w+Widget)\(\)/g)].map(([, widget]) => {
+      const style = new RegExp(`struct ${widget}: Widget \\{[\\s\\S]*?style: \\.(\\w+)\\)`).exec(swift)?.[1];
+      if (!style) throw new Error(`No style for ${widget}`);
+      return style;
+    });
+  };
+
+  it("are all named by the Settings note, limits and resets alike", () => {
+    const styles = [...bundled("LimitWidgets"), ...bundled("ResetWidgets")];
+    expect(styles).toHaveLength(14);
+    expect(new Set(styles).size).toBe(styles.length);
     for (const language of ["vi", "en"] as const) {
-      const settings = messagesFor(language).settings;
-      const resets = name("codexResets", language);
-      const calendar = name("resetCalendar", language);
-      expect(`${resets} ${calendar}`, language).not.toMatch(/Codex|Claude/);
-      for (const widget of [resets, calendar, name("upcoming", language)]) expect(settings.desktopWidgetKindsNote, language).toContain(widget);
-      for (const widget of [resets, calendar, name("overview", language)]) expect(settings.glanceWidgetScope("resets"), language).toContain(widget);
-      for (const widget of ["details", "rings", "compact", "overview"]) expect(settings.glanceWidgetScope("quota"), language).toContain(name(widget, language));
+      const note = messagesFor(language).settings.desktopWidgetKindsNote;
+      for (const style of styles) expect(note, language).toContain(name(style, language));
+    }
+  });
+
+  it("name the reset widgets that follow the chosen tracker for either one", () => {
+    for (const language of ["vi", "en"] as const) {
+      for (const style of ["codexResets", "resetCalendar", "chance", "rhythm", "news"]) expect(name(style, language), language).not.toMatch(/Codex|Claude/);
     }
   });
 });

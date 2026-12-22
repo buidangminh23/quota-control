@@ -333,22 +333,19 @@ export const vi: Messages = {
       "Số liệu nằm hai bên tai thỏ, hoặc trong một viên nhộng trên thanh menu ở màn hình không có tai thỏ. Mở rộng để xem đủ các tài khoản, bấm để mở Quota Control.",
     desktopWidget: "Thêm widget",
     desktopWidgetNote:
-      "Bấm chuột phải lên màn hình nền, chọn Sửa tiện ích rồi tìm Quota Control. Có ba kiểu: Chi tiết (thanh mức dùng và giờ đặt lại), Vòng tròn (đồng hồ phần trăm) và Gọn (mỗi chỉ số một dòng), mỗi kiểu có bốn cỡ.",
+      "Bấm chuột phải lên màn hình nền, chọn Sửa tiện ích rồi tìm Quota Control. Mỗi widget trả lời một câu hỏi: nên dùng tài khoản nào, còn bao lâu thì hồi, đang dùng nhanh hay chậm, gói nào sắp hết kỳ, khả năng có reset…",
     desktopWidgetKindsNote:
-      "Muốn tách riêng thì thêm widget Reset, Lịch reset hoặc Sắp đặt lại; muốn gộp chung thì thêm widget Tổng quan và chọn các phần nó ghép ở ngay bên dưới.",
+      "Về hạn mức có Nên dùng, Đồng hồ đo, Vòng tròn, Đếm ngược, Nhịp dùng, Lịch hồi, Ngày hết kỳ và Chi tiết; về reset có Khả năng reset, Codex và Claude, Giờ hay reset, Tin reset, Lịch reset và Theo dõi reset.",
     glanceGroup: (group) => ({ closed: "Khi thu gọn", open: "Khi mở rộng", behavior: "Cách hoạt động", content: "Nội dung" })[group],
     glanceTabName: (view, provider) => ({ quota: "Hạn mức", resets: provider === "both" ? RESETS_TAB : `Reset ${RESET_OWNERS[provider]}`, upcoming: "Sắp đặt lại" })[view],
-    glanceTabs: (surface) => (surface === "island" ? "Các tab hiện khi mở" : "Widget Tổng quan gồm"),
-    glanceTabsNote: (surface) =>
-      surface === "island"
-        ? "Bấm để bật hoặc tắt tab, luôn giữ ít nhất một tab. Bật cả Reset Codex và Reset Claude thì hai dự báo nằm chung một tab Reset. Mỗi tab tuỳ chỉnh riêng ở danh sách bên dưới."
-        : "Chọn những phần ghép trong widget Tổng quan; bật cả Reset Codex và Reset Claude thì phần Reset hiện cả hai. Các widget riêng lẻ theo tuỳ chỉnh của từng phần bên dưới.",
+    glanceTabs: "Các tab hiện khi mở",
+    glanceTabsNote:
+      "Bấm để bật hoặc tắt tab, luôn giữ ít nhất một tab. Bật cả Reset Codex và Reset Claude thì hai dự báo nằm chung một tab Reset. Mỗi tab tuỳ chỉnh riêng ở danh sách bên dưới.",
     glanceWidgetScope: (view) =>
       ({
-        quota: "Áp dụng cho widget Chi tiết, Vòng tròn, Gọn và Tổng quan.",
+        quota: "Áp dụng cho các widget về hạn mức.",
         resets:
-          "Áp dụng cho widget Reset, Lịch reset và Tổng quan đang để Như trong Quota Control. Muốn một widget hiện riêng Codex, Claude hoặc Cả hai thì bấm chuột phải vào widget đó rồi chọn sửa widget.",
-        upcoming: "Áp dụng cho widget Sắp đặt lại và Tổng quan.",
+          "Áp dụng cho các widget về reset đang để Như trong Quota Control. Muốn một widget hiện riêng Codex, Claude hoặc Cả hai thì bấm chuột phải vào widget đó rồi chọn sửa widget.",
       })[view],
     glanceTabOff: "Tab đang tắt",
     glancePresets: "Chọn nhanh",

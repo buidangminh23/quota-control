@@ -1,5 +1,5 @@
 /**
- * The reset trackers placed desktop widgets ask for. Each Reset, Reset Calendar and Overview widget
+ * The reset trackers placed desktop widgets ask for. Each reset widget
  * picks its tracker in its own Edit Widget (Codex, Claude, both, or as Settings say); one set to a
  * tracker the document does not carry (Claude's, while no Settings choice reads it) asks for it with
  * a `showResets` request, and the document carries it from then on. The asks last while the popup
