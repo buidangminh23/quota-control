@@ -1302,15 +1302,8 @@ fn reject_link(path: &Path) -> Result<(), String> {
     for ancestor in path.ancestors() {
         match std::fs::symlink_metadata(ancestor) {
             Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
+                if uc_core::paths::is_unsafe_link(&metadata, ancestor == path) {
                     return Err("Unsafe sync storage path".into());
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if metadata.file_attributes() & 0x400 != 0 {
-                        return Err("Unsafe sync storage path".into());
-                    }
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

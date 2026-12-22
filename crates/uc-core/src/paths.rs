@@ -190,21 +190,31 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     result
 }
 
+/// Whether a component of a private document's path is a link that could redirect it. Above the
+/// document, links that belong to the operating system pass: only root can create a symlink owned
+/// by root, as macOS's `/var` and the `/home` of some Linux distributions are.
+pub fn is_unsafe_link(metadata: &std::fs::Metadata, is_document: bool) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.file_type().is_symlink() && (is_document || metadata.uid() != 0)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let _ = is_document;
+        metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0
+    }
+}
+
 pub fn lock_documents(root: &std::path::Path) -> std::io::Result<std::fs::File> {
     create_private_dirs(root)?;
     let path = root.join("documents.lock");
     for ancestor in path.ancestors() {
-        if let Ok(metadata) = std::fs::symlink_metadata(ancestor) {
-            if metadata.file_type().is_symlink() {
-                return Err(std::io::Error::other("Unsafe document lock path"));
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                if metadata.file_attributes() & 0x400 != 0 {
-                    return Err(std::io::Error::other("Unsafe document lock path"));
-                }
-            }
+        if std::fs::symlink_metadata(ancestor)
+            .is_ok_and(|metadata| is_unsafe_link(&metadata, ancestor == path))
+        {
+            return Err(std::io::Error::other("Unsafe document lock path"));
         }
     }
     let mut options = std::fs::OpenOptions::new();
@@ -246,6 +256,33 @@ mod tests {
         for folder in [&documents, file.parent().unwrap(), &locks] {
             assert_eq!(mode(folder), 0o700);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn document_lock_refuses_symlinks_a_user_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let owner = std::os::unix::fs::MetadataExt::uid(&real.metadata().unwrap());
+        assert_ne!(owner, 0, "run the tests as an ordinary user");
+        assert!(lock_documents(&linked).is_err());
+        assert!(lock_documents(&linked.join("nested")).is_err());
+
+        let target = dir.path().join("target");
+        std::os::unix::fs::symlink(&target, real.join("documents.lock")).unwrap();
+        assert!(lock_documents(&real).is_err());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn document_lock_accepts_the_systems_own_symlinks() {
+        let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+        assert!(std::fs::symlink_metadata("/var").unwrap().is_symlink());
+        lock_documents(&dir.path().join("config")).unwrap();
     }
 
     #[test]
