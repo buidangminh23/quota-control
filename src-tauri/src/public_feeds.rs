@@ -1416,6 +1416,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rss_skips_unreadable_items_and_keeps_the_cache_when_none_are_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let name = FeedName::ClaudeResets;
+        let live = claude_answer("now", &[("7", "Reset.")], &[]);
+        let notice = FABLE.replace("Reset for all. Audience: all.", "No reset today.");
+        let mixed = rss(&format!("{HOLIDAY}{notice}{DUET}"));
+        let http = Script::new(vec![
+            (name.url(), ok(&live, None)),
+            (RSS_URL, ok(&mixed, None)),
+            (name.url(), ok(&live, None)),
+            (RSS_URL, ok(&rss(&notice), None)),
+        ]);
+        let store = feeds(root.path(), http, Arc::new(AtomicI64::new(0)));
+        let (first, changed) = store.refresh(name, false).await;
+        assert!(changed && first.error.is_none());
+        let rows = events(&first);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["id"], "2026-12-21-holiday-reset-2x-usage");
+        assert_eq!(rows[2]["id"], "2026-10-21-claude-duet-reset");
+
+        let (same, changed) = store.refresh(name, false).await;
+        assert!(!changed && same.error.is_none());
+        assert_eq!(same.body, first.body);
+    }
+
+    #[tokio::test]
     async fn rss_caps_the_number_of_items_and_only_dates_stated_credits() {
         let root = tempfile::tempdir().unwrap();
         let name = FeedName::ClaudeResets;

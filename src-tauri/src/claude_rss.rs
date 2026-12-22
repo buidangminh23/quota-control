@@ -141,8 +141,8 @@ fn parse(xml: &str) -> Option<Vec<Value>> {
         .children()
         .filter(|n| n.has_tag_name("item"))
         .take(MAX_ITEMS)
-        .map(parse_item)
-        .collect::<Option<_>>()?;
+        .filter_map(parse_item)
+        .collect();
     (!items.is_empty()).then_some(items)
 }
 
