@@ -312,6 +312,16 @@ export function reconcileLayout(stored: LayoutDocument | null, catalog: readonly
   return layout;
 }
 
+/** The switched-on metrics of the account cards `before` had never been offered, in the user's order. */
+export function newAccountMetrics(before: LayoutDocument, layout: LayoutDocument, catalog: readonly ProviderEntry[]): string[] {
+  const offered = new Set(before.offered);
+  const placed = new Set(layout.placed);
+  return orderedEntries(layout, catalog).flatMap((entry) => {
+    if (!hasDashboardCard(entry.provider.id) || entry.descriptors.some((descriptor) => offered.has(descriptor.id))) return [];
+    return cardDescriptors(layout, entry).flatMap((descriptor) => (placed.has(descriptor.id) ? [descriptor.id] : []));
+  });
+}
+
 export type IsEnabled = (providerId: string) => boolean;
 
 export interface ProviderMetrics {

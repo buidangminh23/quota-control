@@ -23,11 +23,11 @@ import type {
   UpdateStatus,
   UsageLedgerInfo,
 } from "@/lib/types";
-import { hasDashboardCard, reconcileLayout, parseLayout, resetAllLayout, sameLayout, type LayoutDocument } from "@/model/layout";
+import { hasDashboardCard, newAccountMetrics, reconcileLayout, parseLayout, resetAllLayout, sameLayout, type LayoutDocument } from "@/model/layout";
 import { setDongRate } from "@/model/format";
 import { deviceTimeZone, setSystemTimeZone } from "@/model/timeZone";
 import { brandName } from "@/model/providerText";
-import { DASHBOARD_TABS, DEFAULT_SETTINGS, enabledProvidersOf, mergeSettingsDocument, parseSettings, type AppSettings, type DashboardTab } from "@/model/settings";
+import { DASHBOARD_TABS, DEFAULT_SETTINGS, enabledProvidersOf, mergeSettingsDocument, parseSettings, withNewAccountMetrics, type AppSettings, type DashboardTab } from "@/model/settings";
 import { isTransientBanner, updateBannerKey, updateBannerOf } from "@/model/updateBanner";
 import type { DisplayOptions } from "@/model/widgetData";
 import { nextUsageDeadline, rollOverPassedWindows } from "@/model/windowReset";
@@ -614,11 +614,19 @@ export async function openChatFor(provider: AccountProvider, label: string): Pro
   set({ chats: [...get().chats, created] });
 }
 
+/** Add accounts the stored layout had never seen to the hand-picked lists, so a new login shows up there too. */
+function showNewAccounts(before: LayoutDocument): void {
+  const { layout, catalog, settings } = get();
+  const patch = withNewAccountMetrics(settings, newAccountMetrics(before, layout, catalog));
+  if (patch) updateSettings(patch);
+}
+
 function applyCatalog(catalog: ProviderEntry[]): void {
   const previous = get().layout;
   const layout = reconcileLayout(previous, catalog);
   set({ catalog, layout });
   if (!sameLayout(previous, layout)) persistLayout(previous);
+  showNewAccounts(previous);
 }
 
 /** How often an import in progress may refresh the Token views. */
@@ -701,6 +709,7 @@ async function boot(): Promise<Array<() => void>> {
     update,
   });
   if (!stored || !sameLayout(stored, layout)) persistLayout(stored ?? undefined);
+  if (stored) showNewAccounts(stored);
   enableTokenSources();
   void reloadAccounts();
   void reloadServices();

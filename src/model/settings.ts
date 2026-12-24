@@ -554,6 +554,26 @@ export function anyNotificationEnabled(settings: Pick<AppSettings, "notification
   return almostOut || cuttingItClose || willRunOut;
 }
 
+/**
+ * The surfaces whose hand-picked list gains `added`, the metrics of accounts connected after the list
+ * was made; `null` when nothing changes. A list picked empty stays empty.
+ */
+export function withNewAccountMetrics(
+  settings: Pick<AppSettings, "strip" | "island" | "widget">,
+  added: readonly string[],
+): Partial<Pick<AppSettings, "strip" | "island" | "widget">> | null {
+  const extended = <Surface extends { content: GlanceContent; metrics: string[] }>(surface: Surface): Surface | null => {
+    if (surface.content !== "custom" || surface.metrics.length === 0) return null;
+    const missing = added.filter((id) => !surface.metrics.includes(id));
+    return missing.length === 0 ? null : { ...surface, metrics: [...surface.metrics, ...missing] };
+  };
+  const strip = extended(settings.strip);
+  const island = extended(settings.island);
+  const widget = extended(settings.widget);
+  if (!strip && !island && !widget) return null;
+  return { ...(strip && { strip }), ...(island && { island }), ...(widget && { widget }) };
+}
+
 /** The Taskbar picker's value. Where the core hosts no strip, numbers fall back to the bars glyph. */
 export function taskbarDisplayOf(settings: Pick<AppSettings, "showTaskbarStrip" | "iconStyle">, stripSupported: boolean): TaskbarDisplay {
   if (!settings.showTaskbarStrip) return "icon";
