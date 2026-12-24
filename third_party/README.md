@@ -46,3 +46,24 @@ copy loses the fix, or when nothing needs this copy any more.
 
 **Removing it:** tao 0.37 rewrote the window class and owns it once. When Tauri depends on tao 0.37
 or later, delete this folder and the `[patch.crates-io]` entry, then run `cargo update -p tao`.
+
+## webview2-com 0.38.2
+
+`webview2-com/` is webview2-com 0.38.2 as published on crates.io (SHA-256
+`7130243a7a5b33c54a444e54842e6a9e133de08b5ad7b5861cd8ed9a6a5bc96a`), without its `Cargo.lock`, with one
+change: `wait_with_pump` in `src/lib.rs` gives up after 60 seconds instead of waiting forever. Its
+`Cargo.toml` also allows compiler warnings, which Cargo hid for the crates.io copy.
+
+wry waits there, on the UI thread, for WebView2 to create a page. On 24/12/2026 WebView2 never called
+back for the hidden billing page, minutes after its runtime had been updated, and the app stood still
+until it was restarted: no limits read, no local API, dashes on the strip. With the limit, creating
+that page fails and the app carries on. A callback that comes later still finds its receiver, because
+the crate's own helpers panic without one.
+
+Only the Windows build compiles it.
+
+`scripts/dependency-patches.test.mjs` fails when a crates.io webview2-com returns, or when this copy
+loses the limit.
+
+**Removing it:** once webview2-com or wry limits this wait itself, delete this folder and the
+`[patch.crates-io]` entry, then run `cargo update -p webview2-com`.

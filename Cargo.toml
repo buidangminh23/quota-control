@@ -57,3 +57,5 @@ opt-level = 2
 glib = { path = "third_party/glib" }
 # tao 0.35 never frees a closed macOS window (fixed upstream by the rewrite in 0.37).
 tao = { path = "third_party/tao" }
+# webview2-com waits forever for a WebView2 callback that never comes, freezing the whole app.
+webview2-com = { path = "third_party/webview2-com" }

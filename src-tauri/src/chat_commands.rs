@@ -22,6 +22,7 @@ pub struct ChatWindows {
     chrome_retry: parking_lot::Mutex<Option<ChromeFailure>>,
     loaded: parking_lot::Mutex<HashSet<String>>,
     billing_requested: tokio::sync::Notify,
+    web_billing_paused: parking_lot::Mutex<Option<std::time::Instant>>,
 }
 
 fn official_url(provider: &str) -> Result<Url, String> {
@@ -668,12 +669,60 @@ window[key] = {{state: 'ready', stage: 'ready', accountCount: organizations.leng
     )
 }
 
+/// How long hidden billing pages stay off after one got no answer from the window system. Opening
+/// another would hold the UI thread again.
+const WEB_BILLING_PAUSE: Duration = Duration::from_secs(60 * 60);
+
+impl ChatWindows {
+    fn pause_web_billing(&self, now: std::time::Instant) {
+        *self.web_billing_paused.lock() = Some(now + WEB_BILLING_PAUSE);
+    }
+
+    fn web_billing_paused(&self, now: std::time::Instant) -> bool {
+        self.web_billing_paused
+            .lock()
+            .is_some_and(|until| now < until)
+    }
+}
+
+/// Run `ask`, which waits for the UI thread, away from the async workers and give up on it after
+/// `limit`: a worker held here stops every refresh and the local API. `None` means no answer yet;
+/// the call then finishes on its own thread.
+async fn ask_ui_thread<T: Send + 'static>(
+    limit: Duration,
+    ask: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    tokio::time::timeout(limit, tauri::async_runtime::spawn_blocking(ask))
+        .await
+        .ok()?
+        .ok()
+}
+
+/// How long a billing window may take to say which page it shows; its first answer waits for
+/// WebView2 to create it.
+const WINDOW_ANSWER_LIMIT: Duration = Duration::from_secs(25);
+
+/// The page `window` shows. A window system that does not answer pauses the hidden billing pages.
+async fn window_page(window: &WebviewWindow) -> Result<Url, String> {
+    let asked = window.clone();
+    match ask_ui_thread(WINDOW_ANSWER_LIMIT, move || asked.url()).await {
+        Some(url) => url.map_err(safe_error),
+        None => {
+            tracing::warn!("A billing page got no answer from the window system; pausing them");
+            window
+                .state::<ChatWindows>()
+                .pause_web_billing(std::time::Instant::now());
+            Err("The subscription web window did not respond".into())
+        }
+    }
+}
+
 async fn evaluate_billing(
     window: &WebviewWindow,
     provider: &str,
     key: &str,
 ) -> Result<Option<BillingRead>, String> {
-    if !billing_origin(provider, &window.url().map_err(safe_error)?) {
+    if !billing_origin(provider, &window_page(window).await?) {
         return Err("Billing requires the official provider web page".into());
     }
     let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -710,8 +759,7 @@ async fn read_session_billing(
         if let Some(window) = app.get_webview_window(&format!("chat-{}", session.id)) {
             (window, false)
         } else {
-            let label = format!("billing-{}", session.id);
-            windows.loaded.lock().remove(&label);
+            let label = format!("billing-{}", uuid::Uuid::new_v4());
             let window = build_chat_window(
                 app,
                 session,
@@ -744,7 +792,7 @@ async fn collect_session_billing(
 ) -> Result<BillingChanges, String> {
     let key = format!("__ucBilling{}", uuid::Uuid::new_v4().simple());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
-    while !billing_origin(&session.provider, &window.url().map_err(safe_error)?)
+    while !billing_origin(&session.provider, &window_page(window).await?)
         || !app
             .state::<ChatWindows>()
             .loaded
@@ -922,6 +970,7 @@ pub async fn run_billing_reader(app: AppHandle) {
         }
         for session in sessions
             .into_iter()
+            .filter(|_| !windows.web_billing_paused(std::time::Instant::now()))
             .filter(|session| matches!(session.provider.as_str(), "claude" | "codex"))
         {
             match read_session_billing(&app, &session).await {
@@ -1568,6 +1617,63 @@ fn store_chrome_billing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_silent_ui_thread_does_not_hold_the_async_runtime() {
+        let (answer, waiting) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let ticks = async {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            started.elapsed()
+        };
+        let (asked, ticked) = tokio::join!(
+            ask_ui_thread(Duration::from_millis(500), move || waiting.recv().is_ok()),
+            ticks
+        );
+        assert_eq!(asked, None);
+        assert!(ticked < Duration::from_millis(500), "{ticked:?}");
+        answer.send(()).unwrap();
+        assert_eq!(ask_ui_thread(Duration::from_secs(5), || 7).await, Some(7));
+    }
+
+    #[test]
+    fn hidden_billing_pages_pause_for_an_hour_after_a_silent_window() {
+        let windows = ChatWindows::default();
+        let now = std::time::Instant::now();
+        assert!(!windows.web_billing_paused(now));
+        windows.pause_web_billing(now);
+        assert!(windows.web_billing_paused(now + Duration::from_secs(59 * 60)));
+        assert!(!windows.web_billing_paused(now + WEB_BILLING_PAUSE));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn waiting_for_webview2_ends_when_it_never_calls_back() {
+        let (late, receiver) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let result = webview2_com::wait_with_pump_for(receiver, Duration::from_millis(200));
+        assert!(matches!(result, Err(webview2_com::Error::TaskCanceled)));
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert!(
+            late.send(()).is_ok(),
+            "a late callback must find its receiver"
+        );
+        assert_eq!(webview2_com::PUMP_TIMEOUT, Duration::from_secs(60));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn waiting_for_webview2_returns_an_answer_sent_from_another_thread() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            sender.send(7).unwrap();
+        });
+        let result = webview2_com::wait_with_pump_for(receiver, Duration::from_secs(10));
+        assert!(matches!(result, Ok(7)));
+    }
 
     #[test]
     fn chrome_retry_expires_and_resets_on_endpoint_changes_or_manual_requests() {
