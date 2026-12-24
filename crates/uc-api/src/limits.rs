@@ -226,7 +226,7 @@ impl WireResource {
         }
         self.limit = Some(limit);
         self.remaining = Some((limit - used).max(0.0));
-        self.utilization = (limit > 0.0).then(|| used / limit);
+        self.utilization = (limit > 0.0).then_some(used / limit);
         self.resets_at = progress.resets_at.map(iso);
         self.window_seconds = progress
             .period_duration_ms
