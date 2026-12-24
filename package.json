@@ -1,7 +1,7 @@
 {
   "name": "quota-control",
   "private": true,
-  "version": "0.3.74",
+  "version": "0.3.75",
   "type": "module",
   "packageManager": "pnpm@12.6.0",
   "scripts": {
