@@ -9,6 +9,7 @@
  */
 import { DEFAULT_LANGUAGE, isLanguage, type Language } from "@/i18n";
 import type { ResetDisplayMode, TimeFormat, TotalSpendMetric } from "./format";
+import { descriptorProviderId } from "./layout";
 import type { DisplayMode } from "./widgetData";
 
 export type ThemeSetting = "system" | "light" | "dark";
@@ -556,7 +557,8 @@ export function anyNotificationEnabled(settings: Pick<AppSettings, "notification
 
 /**
  * The surfaces whose hand-picked list gains `added`, the metrics of accounts connected after the list
- * was made; `null` when nothing changes. A list picked empty stays empty.
+ * was made; `null` when nothing changes. A list picked empty stays empty, and an account the list
+ * already shows keeps the readings picked for it.
  */
 export function withNewAccountMetrics(
   settings: Pick<AppSettings, "strip" | "island" | "widget">,
@@ -564,7 +566,8 @@ export function withNewAccountMetrics(
 ): Partial<Pick<AppSettings, "strip" | "island" | "widget">> | null {
   const extended = <Surface extends { content: GlanceContent; metrics: string[] }>(surface: Surface): Surface | null => {
     if (surface.content !== "custom" || surface.metrics.length === 0) return null;
-    const missing = added.filter((id) => !surface.metrics.includes(id));
+    const shown = new Set(surface.metrics.map(descriptorProviderId));
+    const missing = added.filter((id) => !shown.has(descriptorProviderId(id)));
     return missing.length === 0 ? null : { ...surface, metrics: [...surface.metrics, ...missing] };
   };
   const strip = extended(settings.strip);

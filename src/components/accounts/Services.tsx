@@ -11,7 +11,7 @@ import { translate, type Language, type Messages } from "@/i18n";
 import { backend } from "@/lib/backend";
 import type { ProviderRuntimeState, ServiceEntry, SignInMethod } from "@/lib/types";
 import { headerNotice } from "@/model/providerText";
-import { reloadServices, showNotice, startAccountLogin, useApp } from "@/state/store";
+import { reloadServices, showConnectedAccount, showNotice, startAccountLogin, useApp } from "@/state/store";
 import { Button } from "../ui/controls";
 import { confirmAction } from "../ui/dialog";
 import { CloseIcon, Spinner } from "../ui/icons";
@@ -263,8 +263,9 @@ function ServiceKeyFields({ service, messages, language, onSaved }: { service: S
     setSaving(true);
     try {
       const filled = Object.fromEntries(Object.entries(fields).filter(([, value]) => value.trim() !== ""));
-      await backend().addApiKey(service.id, key.trim(), label.trim() || undefined, filled);
+      const saved = await backend().addApiKey(service.id, key.trim(), label.trim() || undefined, filled);
       await reloadServices();
+      showConnectedAccount(saved.id);
       showNotice(messages.accounts.keySaved(service.name), "positive");
       onSaved();
     } catch (error) {

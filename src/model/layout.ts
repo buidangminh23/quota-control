@@ -322,6 +322,14 @@ export function newAccountMetrics(before: LayoutDocument, layout: LayoutDocument
   });
 }
 
+/** The switched-on metrics of one account card, in the user's order. */
+export function accountMetrics(accountId: string, layout: LayoutDocument, catalog: readonly ProviderEntry[]): string[] {
+  const entry = catalog.find((candidate) => candidate.provider.id === accountId);
+  if (!entry || !hasDashboardCard(accountId)) return [];
+  const placed = new Set(layout.placed);
+  return cardDescriptors(layout, entry).flatMap((descriptor) => (placed.has(descriptor.id) ? [descriptor.id] : []));
+}
+
 export type IsEnabled = (providerId: string) => boolean;
 
 export interface ProviderMetrics {

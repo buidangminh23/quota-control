@@ -23,7 +23,7 @@ import type {
   UpdateStatus,
   UsageLedgerInfo,
 } from "@/lib/types";
-import { hasDashboardCard, newAccountMetrics, reconcileLayout, parseLayout, resetAllLayout, sameLayout, type LayoutDocument } from "@/model/layout";
+import { accountMetrics, hasDashboardCard, newAccountMetrics, reconcileLayout, parseLayout, resetAllLayout, sameLayout, type LayoutDocument } from "@/model/layout";
 import { setDongRate } from "@/model/format";
 import { deviceTimeZone, setSystemTimeZone } from "@/model/timeZone";
 import { brandName } from "@/model/providerText";
@@ -540,6 +540,7 @@ function applyLoginResult(result: AccountLoginResult): void {
   const messages = messagesFor(get().settings.language).accounts;
   const brand = loginBrand(result.provider);
   if (result.status === "connected") {
+    if (result.accountId) showConnectedAccount(result.accountId);
     void reloadAccounts();
     void reloadServices();
     void reloadEnabledProviders();
@@ -618,6 +619,13 @@ export async function openChatFor(provider: AccountProvider, label: string): Pro
 function showNewAccounts(before: LayoutDocument): void {
   const { layout, catalog, settings } = get();
   const patch = withNewAccountMetrics(settings, newAccountMetrics(before, layout, catalog));
+  if (patch) updateSettings(patch);
+}
+
+/** Put an account the user just connected on the hand-picked lists, also one the layout already knew. */
+export function showConnectedAccount(accountId: string): void {
+  const { layout, catalog, settings } = get();
+  const patch = withNewAccountMetrics(settings, accountMetrics(accountId, layout, catalog));
   if (patch) updateSettings(patch);
 }
 
