@@ -394,6 +394,126 @@ fn appended_codex_file_reparses_cumulative_baseline_without_double_counting() {
     assert_eq!(scanner.scan(now()).files_cached, 1);
 }
 
+fn append(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
+#[test]
+fn a_growing_log_is_read_on_from_where_the_last_scan_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let filler = json!({"type":"user","text":"x".repeat(1000)});
+    let mut rows = vec![filler; 200];
+    rows.push(codex("2026-09-25T18:00:00Z", 1000, 200, 100));
+    write(dir.path(), "session.jsonl", &rows);
+    let scanner = scanner(LogSource::Codex, dir.path());
+    assert!(scanner.scan(now()).bytes_read > 200_000);
+
+    let next = format!("{}\n", codex("2026-09-25T18:01:00Z", 1500, 300, 200));
+    append(&path, &next);
+    let grown = scanner.scan(now());
+    assert_eq!(grown.bytes_read, next.len() as u64);
+    assert_eq!(grown.records, 2);
+    assert_eq!(grown.usage.series.daily[0].total_tokens, 1800);
+    let fresh = LogScanner::new(scanner.source, scanner.options.clone()).scan(now());
+    assert_eq!(grown.usage, fresh.usage);
+}
+
+#[test]
+fn a_line_still_being_written_is_read_again_once_it_is_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    write(
+        dir.path(),
+        "session.jsonl",
+        &[codex("2026-09-25T18:00:00Z", 1000, 200, 100)],
+    );
+    let scanner = scanner(LogSource::Codex, dir.path());
+    let next = format!("{}\n", codex("2026-09-25T18:01:00Z", 1500, 300, 200));
+    let (head, tail) = next.split_at(next.len() - 9);
+    append(&path, head);
+    let torn = scanner.scan(now());
+    assert_eq!((torn.records, torn.skipped_lines), (1, 1));
+    append(&path, tail);
+    let whole = scanner.scan(now());
+    assert_eq!((whole.records, whole.skipped_lines), (2, 0));
+    assert_eq!(whole.usage.series.daily[0].total_tokens, 1800);
+}
+
+#[test]
+fn a_log_written_to_during_the_scans_loses_and_repeats_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    write(dir.path(), "session.jsonl", &[json!({"type":"user"})]);
+    let scanner = scanner(LogSource::Claude, dir.path());
+    let writer = std::thread::spawn(move || {
+        for index in 0..1500 {
+            let line = format!(
+                "{}\n",
+                claude(&format!("m{index}"), "2026-09-25T18:00:00Z", 50)
+            );
+            let (head, tail) = line.split_at(line.len() / 2);
+            append(&path, head);
+            append(&path, tail);
+        }
+    });
+    while !writer.is_finished() {
+        scanner.scan(now());
+    }
+    writer.join().unwrap();
+    let last = scanner.scan(now());
+    assert_eq!((last.records, last.skipped_lines), (1500, 0));
+    assert!(!last.incomplete);
+}
+
+#[test]
+fn a_log_too_long_for_one_scan_is_finished_by_the_next_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows: Vec<_> = (0..100)
+        .map(|index| claude(&format!("m{index}"), "2026-09-25T18:00:00Z", 50))
+        .collect();
+    write(dir.path(), "session.jsonl", &rows);
+    let length = fs::metadata(dir.path().join("session.jsonl"))
+        .unwrap()
+        .len();
+    let mut scanner = scanner(LogSource::Claude, dir.path());
+    scanner.options.max_bytes = length * 2 / 3;
+    let first = scanner.scan(now());
+    assert!(first.incomplete && first.records < 100);
+    let second = scanner.scan(now());
+    assert!(!second.incomplete);
+    assert_eq!(second.records, 100);
+}
+
+#[test]
+fn a_rewritten_longer_log_is_read_from_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "session.jsonl",
+        &[claude("old", "2026-09-25T18:00:00Z", 50)],
+    );
+    let scanner = scanner(LogSource::Claude, dir.path());
+    assert_eq!(scanner.scan(now()).records, 1);
+    write(
+        dir.path(),
+        "session.jsonl",
+        &[
+            claude("new-1", "2026-09-25T18:00:00Z", 60),
+            claude("new-2", "2026-09-25T18:00:00Z", 60),
+        ],
+    );
+    let rewritten = scanner.scan(now());
+    assert_eq!(rewritten.records, 2);
+    assert_eq!(rewritten.usage.series.daily[0].total_tokens, 1320);
+}
+
 #[test]
 fn same_length_modification_invalidates_cache_and_deleted_files_are_evicted() {
     let dir = tempfile::tempdir().unwrap();

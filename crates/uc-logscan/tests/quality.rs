@@ -616,6 +616,51 @@ fn rescans_only_changed_transcripts_and_survives_reopening() {
     assert!(rows.iter().all(|row| row.model != "claude-sonnet-5"));
 }
 
+#[test]
+fn a_growing_transcript_is_read_on_and_counts_like_a_fresh_read() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    for (source, name, lines) in [
+        (LogSource::Claude, "claude", claude_session()),
+        (LogSource::Codex, "codex", codex_items()),
+        (LogSource::Codex, "legacy", codex_legacy()),
+    ] {
+        let root = temp.path().join(name);
+        let path = root.join("demo").join("session.jsonl");
+        let filler = json!({"type":"progress","text":"x".repeat(1_100_000)});
+        let mut first = vec![filler];
+        first.extend(lines[..lines.len() / 2].iter().cloned());
+        write_lines(&path, &first);
+        let scanners = [scanner(source, vec![root.clone()])];
+        let store = QualityStore::open(temp.path().join(format!("{name}.json")));
+        store.scan(&scanners).unwrap();
+        for line in &lines[lines.len() / 2..] {
+            let text = format!("{line}\n");
+            let (head, tail) = text.split_at(text.len() / 2);
+            for part in [head, tail] {
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(part.as_bytes())
+                    .unwrap();
+                let report = store.scan(&scanners).unwrap();
+                assert_eq!(report.files_parsed, 1);
+                assert!(
+                    report.bytes_parsed <= text.len() as u64,
+                    "{name}: {} bytes",
+                    report.bytes_parsed
+                );
+            }
+        }
+        let fresh = QualityStore::open(temp.path().join(format!("{name}-fresh.json")));
+        fresh.scan(&scanners).unwrap();
+        let rows = |store: &QualityStore| store.summary(&QualityQuery::default()).unwrap().rows;
+        assert!(!rows(&fresh).is_empty());
+        assert_eq!(rows(&store), rows(&fresh), "{name}");
+    }
+}
+
 fn prompt_and_reply(cwd: &str, at: &str, id: &str) -> Vec<Value> {
     vec![
         json!({"type":"user","timestamp":at,"cwd":cwd,"message":{"role":"user","content":"ship it"}}),

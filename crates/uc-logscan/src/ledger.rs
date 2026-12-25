@@ -1,5 +1,5 @@
 use std::fs::{self, File, Metadata};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -9,14 +9,13 @@ use anyhow::{Context, Result, bail};
 use chrono::{Local, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+use crate::bookmark::fingerprint;
 use crate::parser::{Event, Parser};
 use crate::{LogScanner, LogSource, day, linked};
 
 const BATCH_LINES: usize = 512;
 const BATCH_BYTES: u64 = 4 * 1024 * 1024;
-const PROBE_BYTES: u64 = 4096;
 const DERIVATION_VERSION: i64 = 3;
 const CODEX_PARSER_VERSION: &str = "1";
 
@@ -831,23 +830,6 @@ fn modified(metadata: &Metadata) -> String {
 
 fn unsafe_path(path: &Path) -> bool {
     crate::linked_ancestry(path)
-}
-
-fn fingerprint(
-    reader: &mut (impl Read + Seek),
-    offset: u64,
-) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
-    let position = reader.stream_position()?;
-    let size = offset.min(PROBE_BYTES) as usize;
-    let mut buffer = vec![0; size];
-    reader.seek(SeekFrom::Start(0))?;
-    reader.read_exact(&mut buffer)?;
-    let prefix = Sha256::digest(&buffer).to_vec();
-    reader.seek(SeekFrom::Start(offset.saturating_sub(PROBE_BYTES)))?;
-    reader.read_exact(&mut buffer)?;
-    let boundary = Sha256::digest(&buffer).to_vec();
-    reader.seek(SeekFrom::Start(position))?;
-    Ok((prefix, boundary))
 }
 
 fn bounded_line(

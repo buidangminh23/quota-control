@@ -10,7 +10,10 @@ mod pwstr;
 
 use std::{
     fmt,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -65,14 +68,27 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// threads should "kick" the message loop after sending the result by calling `PostThreadMessage` with an
 /// ignorable/unhandled message such as `WM_APP`.
 ///
-/// The wait ends after [`PUMP_TIMEOUT`]: WebView2 sometimes never calls back, and an endless wait
+/// The wait ends after [`pump_timeout`]: WebView2 sometimes never calls back, and an endless wait
 /// here freezes the application's UI thread for good.
 pub fn wait_with_pump<T>(rx: mpsc::Receiver<T>) -> Result<T> {
-    wait_with_pump_for(rx, PUMP_TIMEOUT)
+    wait_with_pump_for(rx, pump_timeout())
 }
 
-/// How long [`wait_with_pump`] waits for WebView2 before it gives up.
+/// How long [`wait_with_pump`] waits for WebView2 before it gives up, unless
+/// [`set_pump_timeout`] says otherwise.
 pub const PUMP_TIMEOUT: Duration = Duration::from_secs(60);
+
+static PUMP_TIMEOUT_MILLIS: AtomicU64 = AtomicU64::new(PUMP_TIMEOUT.as_millis() as u64);
+
+/// How long [`wait_with_pump`] waits now.
+pub fn pump_timeout() -> Duration {
+    Duration::from_millis(PUMP_TIMEOUT_MILLIS.load(Ordering::Acquire))
+}
+
+/// Change how long later calls of [`wait_with_pump`] wait, on every thread.
+pub fn set_pump_timeout(timeout: Duration) {
+    PUMP_TIMEOUT_MILLIS.store(timeout.as_millis() as u64, Ordering::Release);
+}
 
 /// [`wait_with_pump`] with its own `timeout`, after which it returns [`Error::TaskCanceled`].
 pub fn wait_with_pump_for<T>(rx: mpsc::Receiver<T>, timeout: Duration) -> Result<T> {

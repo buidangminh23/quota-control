@@ -51,7 +51,8 @@ or later, delete this folder and the `[patch.crates-io]` entry, then run `cargo 
 
 `webview2-com/` is webview2-com 0.38.2 as published on crates.io (SHA-256
 `7130243a7a5b33c54a444e54842e6a9e133de08b5ad7b5861cd8ed9a6a5bc96a`), without its `Cargo.lock`, with one
-change: `wait_with_pump` in `src/lib.rs` gives up after 60 seconds instead of waiting forever. Its
+change: `wait_with_pump` in `src/lib.rs` gives up after 60 seconds instead of waiting forever, or
+after what `set_pump_timeout` says: hidden pages allow 5, since the popup cannot answer meanwhile. Its
 `Cargo.toml` also allows compiler warnings, which Cargo hid for the crates.io copy.
 
 wry waits there, on the UI thread, for WebView2 to create a page. On 24/12/2026 WebView2 never called

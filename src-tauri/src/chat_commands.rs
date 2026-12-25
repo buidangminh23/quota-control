@@ -22,7 +22,14 @@ pub struct ChatWindows {
     chrome_retry: parking_lot::Mutex<Option<ChromeFailure>>,
     loaded: parking_lot::Mutex<HashSet<String>>,
     billing_requested: tokio::sync::Notify,
-    web_billing_paused: parking_lot::Mutex<Option<std::time::Instant>>,
+    web_billing_paused: parking_lot::Mutex<WebBillingPause>,
+}
+
+/// Until when hidden billing pages stay off, and how many in a row got no answer.
+#[derive(Default)]
+struct WebBillingPause {
+    until: Option<std::time::Instant>,
+    silences: u32,
 }
 
 fn official_url(provider: &str) -> Result<Url, String> {
@@ -670,17 +677,28 @@ window[key] = {{state: 'ready', stage: 'ready', accountCount: organizations.leng
 }
 
 /// How long hidden billing pages stay off after one got no answer from the window system. Opening
-/// another would hold the UI thread again.
+/// another would hold the UI thread again, so every further silence doubles it.
 const WEB_BILLING_PAUSE: Duration = Duration::from_secs(60 * 60);
+const WEB_BILLING_PAUSE_CAP: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl ChatWindows {
     fn pause_web_billing(&self, now: std::time::Instant) {
-        *self.web_billing_paused.lock() = Some(now + WEB_BILLING_PAUSE);
+        let mut pause = self.web_billing_paused.lock();
+        let length = WEB_BILLING_PAUSE
+            .saturating_mul(1 << pause.silences.min(5))
+            .min(WEB_BILLING_PAUSE_CAP);
+        pause.until = Some(now + length);
+        pause.silences = pause.silences.saturating_add(1);
+    }
+
+    fn web_billing_answered(&self) {
+        *self.web_billing_paused.lock() = WebBillingPause::default();
     }
 
     fn web_billing_paused(&self, now: std::time::Instant) -> bool {
         self.web_billing_paused
             .lock()
+            .until
             .is_some_and(|until| now < until)
     }
 }
@@ -706,15 +724,59 @@ const WINDOW_ANSWER_LIMIT: Duration = Duration::from_secs(25);
 async fn window_page(window: &WebviewWindow) -> Result<Url, String> {
     let asked = window.clone();
     match ask_ui_thread(WINDOW_ANSWER_LIMIT, move || asked.url()).await {
-        Some(url) => url.map_err(safe_error),
-        None => {
+        Some(Ok(url)) => {
+            if window.label().starts_with("billing-") {
+                window.state::<ChatWindows>().web_billing_answered();
+            }
+            Ok(url)
+        }
+        Some(Err(error)) if !window.label().starts_with("billing-") => Err(safe_error(error)),
+        failed => {
             tracing::warn!("A billing page got no answer from the window system; pausing them");
             window
                 .state::<ChatWindows>()
                 .pause_web_billing(std::time::Instant::now());
-            Err("The subscription web window did not respond".into())
+            Err(match failed {
+                Some(Err(error)) => safe_error(error),
+                _ => "The subscription web window did not respond".into(),
+            })
         }
     }
+}
+
+/// How long creating a hidden billing page may hold the UI thread at each step. The popup and the
+/// tray answer nothing meanwhile, and the page can wait for another time.
+#[cfg(windows)]
+const HIDDEN_PAGE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Applies [`HIDDEN_PAGE_LIMIT`] while it lives.
+struct ShortWindowWait;
+
+impl ShortWindowWait {
+    fn start() -> Self {
+        #[cfg(windows)]
+        webview2_com::set_pump_timeout(HIDDEN_PAGE_LIMIT);
+        Self
+    }
+}
+
+impl Drop for ShortWindowWait {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        webview2_com::set_pump_timeout(webview2_com::PUMP_TIMEOUT);
+    }
+}
+
+/// Whether opening a hidden page now would freeze the popup in front of the user. On Windows the
+/// UI thread waits for WebView2 to create the page; no answer in time means it is busy already.
+async fn popup_in_use(app: &AppHandle) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let app = app.clone();
+    ask_ui_thread(WINDOW_ANSWER_LIMIT, move || crate::popup_visible(&app))
+        .await
+        .unwrap_or(true)
 }
 
 async fn evaluate_billing(
@@ -759,6 +821,10 @@ async fn read_session_billing(
         if let Some(window) = app.get_webview_window(&format!("chat-{}", session.id)) {
             (window, false)
         } else {
+            if popup_in_use(app).await {
+                return Err("The subscription is read once the popup closes".into());
+            }
+            let _short_wait = ShortWindowWait::start();
             let label = format!("billing-{}", uuid::Uuid::new_v4());
             let window = build_chat_window(
                 app,
@@ -770,7 +836,14 @@ async fn read_session_billing(
                     .unwrap(),
                 None,
                 false,
-            )?;
+            )
+            .inspect_err(|_| windows.pause_web_billing(std::time::Instant::now()))?;
+            // The first answer comes once the page exists. Until then no chat window opens, which
+            // would get the short wait too.
+            if let Err(error) = window_page(&window).await {
+                let _ = window.close();
+                return Err(error);
+            }
             (window, true)
         }
     };
@@ -1646,6 +1719,32 @@ mod tests {
         windows.pause_web_billing(now);
         assert!(windows.web_billing_paused(now + Duration::from_secs(59 * 60)));
         assert!(!windows.web_billing_paused(now + WEB_BILLING_PAUSE));
+    }
+
+    #[test]
+    fn hidden_billing_pages_pause_longer_each_time_until_one_answers() {
+        let windows = ChatWindows::default();
+        let now = std::time::Instant::now();
+        let hour = Duration::from_secs(60 * 60);
+        for hours in [1, 2, 4, 8, 16, 24, 24] {
+            windows.pause_web_billing(now);
+            assert!(windows.web_billing_paused(now + hour * hours - Duration::from_secs(1)));
+            assert!(!windows.web_billing_paused(now + hour * hours));
+        }
+        windows.web_billing_answered();
+        assert!(!windows.web_billing_paused(now));
+        windows.pause_web_billing(now);
+        assert!(!windows.web_billing_paused(now + hour));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_page_shortens_the_wait_for_webview2_only_while_it_opens() {
+        assert_eq!(webview2_com::pump_timeout(), webview2_com::PUMP_TIMEOUT);
+        let wait = ShortWindowWait::start();
+        assert_eq!(webview2_com::pump_timeout(), HIDDEN_PAGE_LIMIT);
+        drop(wait);
+        assert_eq!(webview2_com::pump_timeout(), webview2_com::PUMP_TIMEOUT);
     }
 
     #[cfg(windows)]

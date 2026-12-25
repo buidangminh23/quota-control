@@ -2,14 +2,14 @@
 //! already on disk. Nothing is sent to a model: every number is counted from what happened in real
 //! sessions (turns, interruptions, file edits, shell commands and the outcome of test, build, type
 //! check and lint runs). Parsed files are cached by size and modification time, so a rescan only
-//! rereads transcripts that changed.
+//! rereads transcripts that changed, and of a long one that grew only what was added.
 
 pub(crate) mod checks;
 mod transcript;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -20,6 +20,7 @@ use chrono::{FixedOffset, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::bookmark::Bookmark;
 use crate::{LogScanner, LogSource, linked};
 use transcript::{ClaudeTranscript, CodexTranscript, Tally};
 
@@ -29,6 +30,10 @@ const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 50_000;
 const MAX_DEPTH: usize = 32;
 const MAX_WORKERS: usize = 4;
+/// Shorter transcripts are read again whole when they change.
+const RESUMED_BYTES: u64 = 1024 * 1024;
+/// How long after its last change the reading of a long transcript is kept to go on from.
+const RESUMED_FOR_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
 /// Everything counted for one model on one project over a period.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -176,7 +181,8 @@ struct Candidate {
 pub struct QualityStore {
     path: PathBuf,
     cache: Mutex<CacheDocument>,
-    scan_lock: Mutex<()>,
+    /// Where each long transcript in use was read to. Held for the whole of a scan.
+    readings: Mutex<BTreeMap<String, Reading>>,
     scanning: AtomicBool,
 }
 
@@ -192,7 +198,7 @@ impl QualityStore {
         Self {
             path,
             cache: Mutex::new(cache),
-            scan_lock: Mutex::new(()),
+            readings: Mutex::default(),
             scanning: AtomicBool::new(false),
         }
     }
@@ -263,17 +269,21 @@ impl QualityStore {
 
     /// Reread every transcript that changed since the last scan and forget the ones that are gone.
     pub fn scan(&self, scanners: &[LogScanner]) -> Result<QualityScanReport> {
-        let _guard = self
-            .scan_lock
+        let mut readings = self
+            .readings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.scanning.store(true, Ordering::Release);
-        let outcome = self.scan_locked(scanners);
+        let outcome = self.scan_locked(scanners, &mut readings);
         self.scanning.store(false, Ordering::Release);
         outcome
     }
 
-    fn scan_locked(&self, scanners: &[LogScanner]) -> Result<QualityScanReport> {
+    fn scan_locked(
+        &self,
+        scanners: &[LogScanner],
+        readings: &mut BTreeMap<String, Reading>,
+    ) -> Result<QualityScanReport> {
         let mut report = QualityScanReport::default();
         let mut candidates = Vec::new();
         for scanner in scanners {
@@ -303,13 +313,21 @@ impl QualityStore {
                 _ => stale.push((key, candidate)),
             }
         }
-        let parsed = parse_all(&stale);
+        let parsed = parse_all(&stale, readings);
+        let kept_since = Utc::now().timestamp_millis() - RESUMED_FOR_MILLIS;
+        readings.retain(|key, reading| reading.modified >= kept_since && files.contains_key(key));
         for ((key, candidate), result) in stale.into_iter().zip(parsed) {
             match result {
                 Ok(parsed) => {
                     report.files_parsed += 1;
-                    report.bytes_parsed += candidate.length;
+                    report.bytes_parsed += parsed.bytes_read;
                     report.skipped_lines += parsed.skipped_lines;
+                    if candidate.length >= RESUMED_BYTES
+                        && candidate.modified >= kept_since
+                        && let Some(reading) = parsed.reading
+                    {
+                        readings.insert(key.clone(), reading);
+                    }
                     files.insert(
                         key,
                         CachedFile {
@@ -412,6 +430,55 @@ struct ParsedFile {
     rows: Vec<CachedRow>,
     local_cwds: Vec<String>,
     skipped_lines: usize,
+    bytes_read: u64,
+    reading: Option<Reading>,
+}
+
+/// A transcript read up to the end of its last whole line, before its open turn is closed.
+struct Reading {
+    bookmark: Bookmark,
+    modified: i64,
+    offset: Option<FixedOffset>,
+    source: LogSource,
+    state: State,
+}
+
+#[derive(Clone)]
+struct State {
+    tally: Tally,
+    transcript: Reader,
+    skipped_lines: usize,
+}
+
+impl State {
+    fn new(candidate: &Candidate) -> Self {
+        Self {
+            tally: Tally::new(candidate.offset),
+            transcript: match candidate.source {
+                LogSource::Claude => Reader::Claude(ClaudeTranscript::new(&candidate.path)),
+                LogSource::Codex => Reader::Codex(CodexTranscript::new()),
+            },
+            skipped_lines: 0,
+        }
+    }
+
+    fn line(&mut self, source: LogSource, line: &[u8]) {
+        if line.len() > MAX_LINE_BYTES {
+            self.skipped_lines += 1;
+            return;
+        }
+        if !relevant(source, line) {
+            return;
+        }
+        let Ok(root) = serde_json::from_slice::<Value>(line) else {
+            self.skipped_lines += 1;
+            return;
+        };
+        match &mut self.transcript {
+            Reader::Claude(reader) => reader.line(&root, &mut self.tally),
+            Reader::Codex(reader) => reader.line(&root, &mut self.tally),
+        }
+    }
 }
 
 /// The ledger's alias rule: a checkout's folder name stands for its repository's name when every
@@ -437,7 +504,10 @@ fn repository_aliases(files: &BTreeMap<String, CachedFile>) -> BTreeMap<String, 
         .collect()
 }
 
-fn parse_all(stale: &[(String, Candidate)]) -> Vec<Result<ParsedFile>> {
+fn parse_all(
+    stale: &[(String, Candidate)],
+    readings: &BTreeMap<String, Reading>,
+) -> Vec<Result<ParsedFile>> {
     let workers = std::thread::available_parallelism()
         .map_or(1, |count| count.get())
         .clamp(1, MAX_WORKERS);
@@ -449,10 +519,10 @@ fn parse_all(stale: &[(String, Candidate)]) -> Vec<Result<ParsedFile>> {
             scope.spawn(|| {
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((_, candidate)) = stale.get(index) else {
+                    let Some((key, candidate)) = stale.get(index) else {
                         break;
                     };
-                    let result = parse_file(candidate);
+                    let result = parse_file(candidate, readings.get(key));
                     results
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = Some(result);
@@ -470,43 +540,60 @@ fn parse_all(stale: &[(String, Candidate)]) -> Vec<Result<ParsedFile>> {
         .collect()
 }
 
+#[derive(Clone)]
 enum Reader {
     Claude(ClaudeTranscript),
     Codex(CodexTranscript),
 }
 
-fn parse_file(candidate: &Candidate) -> Result<ParsedFile> {
+fn parse_file(candidate: &Candidate, earlier: Option<&Reading>) -> Result<ParsedFile> {
     let file = File::open(&candidate.path)?;
     let mut reader = BufReader::with_capacity(256 * 1024, file);
-    let mut tally = Tally::new(candidate.offset);
-    let mut transcript = match candidate.source {
-        LogSource::Claude => Reader::Claude(ClaudeTranscript::new(&candidate.path)),
-        LogSource::Codex => Reader::Codex(CodexTranscript::new()),
+    let earlier = earlier.filter(|earlier| {
+        earlier.source == candidate.source
+            && earlier.offset == candidate.offset
+            && earlier.bookmark.holds(&mut reader, candidate.length)
+    });
+    let (mut state, mut offset) = match earlier {
+        Some(earlier) => (earlier.state.clone(), earlier.bookmark.offset),
+        None => (State::new(candidate), 0),
     };
+    reader.seek(SeekFrom::Start(offset))?;
     let mut line = Vec::with_capacity(64 * 1024);
-    let mut skipped_lines = 0;
+    let mut bytes_read = 0;
+    let mut torn = None;
     loop {
         line.clear();
-        let read = read_capped_line(&mut reader, &mut line)?;
+        let (read, whole) = read_capped_line(&mut reader, &mut line)?;
         if read == 0 {
             break;
         }
-        if line.len() > MAX_LINE_BYTES {
-            skipped_lines += 1;
-            continue;
+        bytes_read += read as u64;
+        if !whole {
+            // The rest of this line may be written any moment: reading on would take it for a
+            // line of its own.
+            torn = Some(state.clone());
+            state.line(candidate.source, &line);
+            break;
         }
-        if !relevant(candidate.source, &line) {
-            continue;
-        }
-        let Ok(root) = serde_json::from_slice::<Value>(&line) else {
-            skipped_lines += 1;
-            continue;
-        };
-        match &mut transcript {
-            Reader::Claude(reader) => reader.line(&root, &mut tally),
-            Reader::Codex(reader) => reader.line(&root, &mut tally),
-        }
+        offset += read as u64;
+        state.line(candidate.source, &line);
     }
+    let reading = Bookmark::at(&mut reader, offset, candidate.length)
+        .ok()
+        .filter(|_| candidate.length >= RESUMED_BYTES)
+        .map(|bookmark| Reading {
+            bookmark,
+            modified: candidate.modified,
+            offset: candidate.offset,
+            source: candidate.source,
+            state: torn.unwrap_or_else(|| state.clone()),
+        });
+    let State {
+        mut tally,
+        transcript,
+        skipped_lines,
+    } = state;
     match transcript {
         Reader::Claude(reader) => reader.finish(&mut tally),
         Reader::Codex(reader) => reader.finish(&mut tally),
@@ -526,17 +613,23 @@ fn parse_file(candidate: &Candidate) -> Result<ParsedFile> {
         rows,
         local_cwds: tally.local_cwds.into_iter().collect(),
         skipped_lines,
+        bytes_read,
+        reading,
     })
 }
 
 /// Read one line; a line longer than the cap is consumed but only its first bytes are kept, so an
-/// oversized record (a pasted image, a huge tool output) is skipped without being buffered.
-fn read_capped_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<usize> {
+/// oversized record (a pasted image, a huge tool output) is skipped without being buffered. Returns
+/// the bytes consumed and whether the line ended in a newline.
+fn read_capped_line(
+    reader: &mut impl BufRead,
+    line: &mut Vec<u8>,
+) -> std::io::Result<(usize, bool)> {
     let mut total = 0;
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
-            return Ok(total);
+            return Ok((total, false));
         }
         let (chunk, done) = match memchr::memchr(b'\n', available) {
             Some(position) => (&available[..=position], true),
@@ -549,7 +642,7 @@ fn read_capped_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::R
         reader.consume(length);
         total += length;
         if done {
-            return Ok(total);
+            return Ok((total, true));
         }
     }
 }

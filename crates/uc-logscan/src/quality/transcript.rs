@@ -56,6 +56,7 @@ pub(crate) struct ProjectName {
     pub unresolved: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Tally {
     pub rows: BTreeMap<DayKey, QualityCounts>,
     /// Working directories that are checkouts on this machine, for the repository aliases.
@@ -133,6 +134,7 @@ fn record_check(counts: &mut QualityCounts, outcome: CheckOutcome) {
     }
 }
 
+#[derive(Clone)]
 struct Turn {
     started: DateTime<Utc>,
     last_at: DateTime<Utc>,
@@ -169,7 +171,7 @@ impl Turn {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Project {
     cwd: String,
     repository: Option<String>,
@@ -259,17 +261,20 @@ fn system_written(text: &str) -> bool {
         .any(|prefix| text.starts_with(prefix))
 }
 
+#[derive(Clone)]
 enum ClaudeTool {
     Edit,
     Shell(String),
 }
 
+#[derive(Clone)]
 struct PendingTool {
     tool: ClaudeTool,
     model: String,
 }
 
 /// A Claude Code session or subagent transcript.
+#[derive(Clone)]
 pub(crate) struct ClaudeTranscript {
     subagent: bool,
     project: Project,
@@ -465,11 +470,13 @@ impl ClaudeTranscript {
     }
 }
 
+#[derive(Clone)]
 struct CommandResult {
     failed: bool,
     check: Option<CheckOutcome>,
 }
 
+#[derive(Clone)]
 enum CodexCall {
     Shell(String),
     Patch,
@@ -480,6 +487,7 @@ enum CodexCall {
 /// as `function_call_output` / `patch_apply_end` in older ones; a turn uses whichever it has, so
 /// the two never count the same command twice. A patch that fails verification inside a code-mode
 /// script reaches neither: it only shows in the script's error text, and is counted from there.
+#[derive(Clone)]
 pub(crate) struct CodexTranscript {
     saw_meta: bool,
     child_gate: crate::parser::CodexChildGate,

@@ -73,7 +73,7 @@ describe("webview2-com (endless wait on the UI thread)", () => {
     const locked = lockedPackages().filter((pkg) => pkg.name === "webview2-com");
     expect(locked.map((pkg) => pkg.source), "keep [patch.crates-io] webview2-com pointing at third_party/webview2-com").toEqual([undefined]);
     const source = read("third_party/webview2-com/src/lib.rs");
-    expect(source).toContain("wait_with_pump_for(rx, PUMP_TIMEOUT)");
+    expect(source).toContain("wait_with_pump_for(rx, pump_timeout())");
     expect(source).not.toContain("GetMessageA");
   });
 });

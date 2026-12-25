@@ -1,3 +1,4 @@
+mod bookmark;
 mod cache;
 pub mod context;
 mod context_models;
@@ -189,16 +190,17 @@ impl LogScanner {
                 );
                 continue;
             }
-            cache.remove(&path);
             if remaining == 0 {
                 report.incomplete = true;
                 continue;
             }
+            let earlier = cache.remove(&path);
             match cache::parse_file(
                 &path,
                 self.source,
                 &self.options,
                 cache_since,
+                earlier,
                 &mut remaining,
                 deadline,
             ) {
@@ -214,10 +216,8 @@ impl LogScanner {
                         &self.options,
                         &mut report,
                     );
-                    if parsed.complete
-                        && parsed.stable
-                        && cache.retained_events.saturating_add(parsed.events.len())
-                            <= self.options.max_events
+                    if cache.retained_events.saturating_add(parsed.events.len())
+                        <= self.options.max_events
                     {
                         cache.retained_events += parsed.events.len();
                         cache.files.insert(path, parsed);
@@ -371,45 +371,66 @@ fn discover(
     }
 }
 
+struct Line {
+    /// The line, or only its beginning when it is longer than the limit.
+    bytes: Vec<u8>,
+    oversized: bool,
+    /// Whether the line ends in a newline, so nothing more will be written to it.
+    whole: bool,
+}
+
 fn read_line(
     reader: &mut impl BufRead,
     max: usize,
     remaining: &mut u64,
-) -> std::io::Result<Option<(Vec<u8>, bool)>> {
-    let mut result = Vec::new();
+) -> std::io::Result<Option<Line>> {
+    let mut bytes = Vec::new();
     let mut oversized = false;
     let mut read_any = false;
+    let cut = || Line {
+        bytes: Vec::new(),
+        oversized: true,
+        whole: false,
+    };
     loop {
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
-            return Ok(read_any.then_some((result, oversized)));
+            return Ok(read_any.then_some(Line {
+                bytes,
+                oversized,
+                whole: false,
+            }));
         }
         if *remaining == 0 {
-            return Ok(Some((Vec::new(), true)));
+            return Ok(Some(cut()));
         }
-        let newline = buf.iter().position(|b| *b == b'\n');
+        let newline = memchr::memchr(b'\n', buf);
         let len = newline
             .map_or(buf.len(), |i| i + 1)
-            .min(*remaining as usize);
+            .min(usize::try_from(*remaining).unwrap_or(usize::MAX));
         read_any = true;
-        if !oversized && result.len().saturating_add(len) <= max {
-            result.extend_from_slice(&buf[..len]);
+        if !oversized && bytes.len().saturating_add(len) <= max {
+            bytes.extend_from_slice(&buf[..len]);
         } else {
             oversized = true;
-            if result.is_empty() {
-                result.extend_from_slice(&buf[..len.min(4096)]);
+            if bytes.is_empty() {
+                bytes.extend_from_slice(&buf[..len.min(4096)]);
             } else {
-                result.truncate(4096);
+                bytes.truncate(4096);
             }
         }
-        let complete = newline.is_some_and(|i| i < len);
+        let whole = newline.is_some_and(|i| i < len);
         reader.consume(len);
         *remaining -= len as u64;
-        if complete {
-            return Ok(Some((result, oversized)));
+        if whole {
+            return Ok(Some(Line {
+                bytes,
+                oversized,
+                whole,
+            }));
         }
         if *remaining == 0 {
-            return Ok(Some((Vec::new(), true)));
+            return Ok(Some(cut()));
         }
     }
 }

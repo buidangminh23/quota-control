@@ -32,7 +32,7 @@ impl Event {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Parser {
     source: LogSource,
     session: String,
@@ -281,7 +281,7 @@ impl Parser {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct CodexChildGate {
     pub waiting: bool,
     created_at: Option<DateTime<Utc>>,
