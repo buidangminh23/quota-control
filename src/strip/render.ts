@@ -13,7 +13,7 @@ import { colorArtUrl, PROVIDER_COLOR_ART } from "@/assets/providerColorArt";
 import { PROVIDER_MARKS } from "@/assets/providerMarks";
 import { barFill, type StripContent, type StripMetric } from "@/model/menuBar";
 import { knownBrandColor } from "@/model/totalSpend";
-import { FULL_FIT, groupTextWidth, shortWindowNames, stackBaselines, type RowFontMetrics, type StripFit } from "./layout";
+import { FULL_FIT, STRIP_FITS, groupTextWidth, shortWindowNames, stackBaselines, type RowFontMetrics, type StripFit } from "./layout";
 
 export type StripStyle = "taskbar" | "menuBar" | "panel";
 
@@ -25,6 +25,8 @@ export const MARK_INSET = 0.04;
 /** Weights of a lone reading and of stacked readings. */
 export const SINGLE_WEIGHT = 700;
 export const STACKED_WEIGHT = 600;
+const MAX_FRAME_WIDTH = 4096;
+const MAX_FRAME_HEIGHT = 512;
 
 interface StripMetrics {
   font: string;
@@ -215,6 +217,13 @@ export function stripMarkColor(brand: string, color: "#000000" | "#ffffff", _sty
   return knownBrandColor(brand, color === "#ffffff") ?? color;
 }
 
+function menuFits(height: number): readonly StripFit[] {
+  const capacity = Math.floor(MAX_FRAME_HEIGHT / height);
+  if (capacity >= STRIP_FITS.length) return STRIP_FITS;
+  if (capacity === 1) return STRIP_FITS.slice(-1);
+  return [FULL_FIT, ...STRIP_FITS.slice(1 - capacity)];
+}
+
 /** The text strip for a band `height` device pixels tall, or `null` when there is nothing to show. */
 export async function renderTextStrip(
   content: StripContent,
@@ -222,9 +231,31 @@ export async function renderTextStrip(
   scale: number,
   color: "#000000" | "#ffffff",
   style: StripStyle = "taskbar",
-  fit: StripFit = FULL_FIT,
-): Promise<{ png: Uint8Array; width: number; height: number } | null> {
-  if (content.groups.length === 0) return null;
+  menuBar = false,
+): Promise<{ png: Uint8Array; width: number; height: number; menuRows?: number[][] } | null> {
+  if (content.groups.length === 0 || height <= 0 || height > MAX_FRAME_HEIGHT) return null;
+  const art = new Map(await Promise.all(content.groups.map(async (group) => [group.brand, await colorArtImage(group.brand)] as const)));
+  const fits = menuBar ? menuFits(height) : [FULL_FIT];
+  const rows = fits
+    .map((fit) => drawStripRow(content, height, scale, color, style, fit, art))
+    .filter((row) => row !== null);
+  if (!rows.length) return null;
+  const width = Math.max(...rows.map((row) => row.element.width));
+  if (!menuBar) return { png: await toPng(rows[0]!.element), width, height };
+  const [element, context] = canvas(width, rows.length * height);
+  rows.forEach((row, index) => context.drawImage(row.element, 0, index * height));
+  return { png: await toPng(element), width, height: element.height, menuRows: rows.map((row) => row.widths) };
+}
+
+function drawStripRow(
+  content: StripContent,
+  height: number,
+  scale: number,
+  color: "#000000" | "#ffffff",
+  style: StripStyle,
+  fit: StripFit,
+  art: Map<string, HTMLImageElement | null>,
+) {
   const metrics = STRIP_METRICS[style];
   const space = (points: number) => (fit.spacing === 1 ? points * scale : Math.round(points * scale * fit.spacing));
   const sidePadding = space(metrics.sidePadding);
@@ -261,10 +292,16 @@ export async function renderTextStrip(
         );
     return { brand: group.brand, rows, width: markWidth + Math.ceil(text) };
   });
-  const width = Math.ceil(
-    sidePadding * 2 + groups.reduce((sum, group) => sum + group.width, 0) + groupGap * (groups.length - 1),
-  );
-  const art = new Map(await Promise.all(groups.map(async (group) => [group.brand, await colorArtImage(group.brand)] as const)));
+  const widths: number[] = [];
+  let total = sidePadding * 2;
+  for (const group of groups) {
+    total += group.width;
+    if (total > MAX_FRAME_WIDTH) break;
+    widths.push(Math.ceil(total));
+    total += groupGap;
+  }
+  const width = widths.at(-1);
+  if (!width) return null;
   const [element, context] = canvas(width, height);
   const middle = height / 2;
   const baselines = metrics.baselines;
@@ -276,7 +313,7 @@ export async function renderTextStrip(
         })
     : null;
   let x = sidePadding;
-  for (const group of groups) {
+  for (const group of groups.slice(0, widths.length)) {
     drawMark(context, group.brand, x, middle - (metrics.markSide * scale) / 2, metrics.markSide * scale, stripMarkColor(group.brand, color, style), art.get(group.brand) ?? null);
     const left = x + markWidth;
     const right = x + group.width;
@@ -284,7 +321,7 @@ export async function renderTextStrip(
     else drawMiddleRows(context, group.rows, middle, (metrics.stackedLineHeight * scale) / 2, scale, left, right, valueFont(group.rows.length), labelFont, color);
     x = right + groupGap;
   }
-  return { png: await toPng(element), width, height };
+  return { element, widths };
 }
 
 /** The Windows taskbar and Linux panel placement: rows on the middle line, labels dropped onto the value's baseline. */

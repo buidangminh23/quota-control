@@ -67,6 +67,7 @@ const SLOT_SHRINK_SLACK: u32 = 16;
 /// Largest frame the popup may send, in device pixels.
 const MAX_FRAME_WIDTH: u32 = 4096;
 const MAX_FRAME_HEIGHT: u32 = 512;
+const MAX_MENU_ROWS: usize = 4;
 const MAX_PNG_BYTES: usize = 4 * 1_048_576;
 const MAX_TEXT_CHARS: usize = 512;
 const MAX_TOOLTIP_CHARS: usize = 1024;
@@ -109,7 +110,7 @@ pub struct TaskbarInfo {
     pub theme: TaskbarTheme,
     pub edge: TaskbarEdge,
     /// Device pixels free for the strip when it floats in a third-party menu bar (WacOS) instead of
-    /// sitting in the taskbar band; the popup leaves out groups that do not fit.
+    /// sitting in the taskbar band.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub menu_bar: Option<u32>,
 }
@@ -133,6 +134,8 @@ pub struct StripFrame {
     pub png: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    #[serde(default)]
+    pub menu_rows: Vec<Vec<u32>>,
     /// Plain-text rendering of the same readings (tray title on Linux).
     pub text: String,
     pub tooltip: String,
@@ -166,6 +169,7 @@ pub struct Bitmap {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    menu_rows: Vec<Vec<u32>>,
     pub text: String,
     pub tooltip: String,
 }
@@ -184,6 +188,20 @@ pub fn decode_frame(frame: &StripFrame) -> Result<Bitmap, String> {
         || frame.height > MAX_FRAME_HEIGHT
     {
         return Err("Strip frame dimensions are out of range".into());
+    }
+    let rows = &frame.menu_rows;
+    if !rows.is_empty()
+        && (rows.len() > MAX_MENU_ROWS
+            || !frame.height.is_multiple_of(rows.len() as u32)
+            || rows.iter().any(|row| {
+                row.is_empty()
+                    || row.len() > frame.width as usize
+                    || row[0] == 0
+                    || row[row.len() - 1] > frame.width
+                    || row.windows(2).any(|pair| pair[0] >= pair[1])
+            }))
+    {
+        return Err("Invalid menu bar strip rows".into());
     }
     let bytes = &frame.png;
     if bytes.len() > MAX_PNG_BYTES || bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
@@ -204,6 +222,7 @@ pub fn decode_frame(frame: &StripFrame) -> Result<Bitmap, String> {
         width: frame.width,
         height: frame.height,
         bgra: premultiplied_bgra(image.rgba()),
+        menu_rows: rows.clone(),
         text: frame.text.clone(),
         tooltip: frame.tooltip.clone(),
     })
@@ -230,7 +249,41 @@ pub fn encode_native(document: &serde_json::Value) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MenuSlice {
+    top: u32,
+    width: u32,
+    height: u32,
+}
+
 impl Bitmap {
+    #[cfg(any(windows, test))]
+    fn menu_slice(&self, available: u32) -> Option<MenuSlice> {
+        if self.menu_rows.is_empty() {
+            return (self.width <= available).then_some(MenuSlice {
+                top: 0,
+                width: self.width,
+                height: self.height,
+            });
+        }
+        let height = self.height / self.menu_rows.len() as u32;
+        let mut best = None;
+        let mut shown = 0;
+        for (index, widths) in self.menu_rows.iter().enumerate() {
+            let count = widths.partition_point(|width| *width <= available);
+            if count > shown {
+                shown = count;
+                best = Some(MenuSlice {
+                    top: index as u32 * height,
+                    width: widths[count - 1],
+                    height,
+                });
+            }
+        }
+        best
+    }
+
     #[cfg(windows)]
     pub(crate) fn same_pixels(&self, other: &Self) -> bool {
         self.width == other.width && self.height == other.height && self.bgra == other.bgra
@@ -566,6 +619,7 @@ pub fn framed(content: &Bitmap, height: u32, padding: u32, radius: f64, color: [
         width,
         height,
         bgra,
+        menu_rows: Vec::new(),
         text: content.text.clone(),
         tooltip: content.tooltip.clone(),
     }
@@ -692,6 +746,7 @@ fn resized(content: &Bitmap, region: (u32, u32, u32, u32), width: u32, height: u
         width,
         height,
         bgra,
+        menu_rows: Vec::new(),
         text: content.text.clone(),
         tooltip: content.tooltip.clone(),
     }
@@ -742,6 +797,7 @@ pub fn slotted(content: &Bitmap, width: u32, height: u32) -> Bitmap {
         width,
         height,
         bgra,
+        menu_rows: Vec::new(),
         text: content.text.clone(),
         tooltip: content.tooltip.clone(),
     }
@@ -878,10 +934,10 @@ mod platform {
     use windows::core::Interface;
 
     use super::{
-        Bitmap, Fill, Island, SLOT_NAME, StripButton, StripClick, TASKBAR_INFO_EVENT, TaskbarEdge,
-        TaskbarInfo, TaskbarTheme, TraySlot, framed, island_reach, island_strip_origin,
-        next_slot_width, slot_capable, slot_holds, slot_width_for, slotted, strip_origin,
-        tray_moved,
+        Bitmap, Fill, Island, MenuSlice, SLOT_NAME, StripButton, StripClick, TASKBAR_INFO_EVENT,
+        TaskbarEdge, TaskbarInfo, TaskbarTheme, TraySlot, framed, island_reach,
+        island_strip_origin, next_slot_width, slot_capable, slot_holds, slot_width_for, slotted,
+        strip_origin, tray_moved,
     };
 
     const WM_APP_FRAME: u32 = WM_APP + 1;
@@ -1965,7 +2021,7 @@ mod platform {
         /// The strip floating in WacOS's menu bar, with its place and the frame it last painted.
         menu: Option<Window>,
         menu_placed: Option<(i32, i32, i32, i32)>,
-        menu_painted: Option<Bitmap>,
+        menu_painted: Option<MenuSlice>,
     }
 
     thread_local! {
@@ -2056,7 +2112,9 @@ mod platform {
                 .unwrap_or(TaskbarInfo::UNSUPPORTED);
             self.publish(&info);
             match (taskbar, &self.bitmap) {
-                (Some(taskbar), Some(_)) if taskbar.info.supported => {
+                (Some(taskbar), Some(frame))
+                    if taskbar.info.supported && frame.menu_rows.is_empty() =>
+                {
                     self.show(&taskbar, request_layout)
                 }
                 _ => self.close(),
@@ -2111,10 +2169,10 @@ mod platform {
             let (Some(window), Some(content)) = (self.menu.as_mut(), self.bitmap.as_ref()) else {
                 return;
             };
-            let Some((left, right)) = bar
-                .span
-                .filter(|(left, right)| content.width as i32 <= right - left)
-            else {
+            let Some((right, slice)) = bar.span.and_then(|(left, right)| {
+                let available = u32::try_from(right - left).ok()?;
+                Some((right, content.menu_slice(available)?))
+            }) else {
                 if self.menu_placed.take().is_some() {
                     tracing::warn!("menu bar strip hidden: no free space for it in the menu bar");
                     unsafe {
@@ -2131,20 +2189,19 @@ mod platform {
                 }
                 return;
             };
-            let shown = content;
-            if self.menu_painted.as_ref() != Some(shown) {
-                match paint(window.strip, shown) {
-                    Ok(()) => self.menu_painted = Some(shown.clone()),
+            let width = slice.width as i32;
+            let height = slice.height as i32;
+            let x = right - width;
+            let y = bar.rect.top + (bar.rect.bottom - bar.rect.top - height) / 2;
+            if self.menu_painted != Some(slice) {
+                match paint(window.strip, content, Some((slice, POINT { x, y }))) {
+                    Ok(()) => self.menu_painted = Some(slice),
                     Err(error) => {
                         tracing::warn!("menu bar strip could not be painted: {error}");
                         return;
                     }
                 }
             }
-            let width = shown.width as i32;
-            let height = shown.height as i32;
-            let x = (right - width).max(left);
-            let y = bar.rect.top + (bar.rect.bottom - bar.rect.top - height) / 2;
             let placement = (x, y, width, height);
             let iconic = unsafe { IsIconic(window.strip) } != 0;
             let mut actual: RECT = unsafe { std::mem::zeroed() };
@@ -2168,7 +2225,7 @@ mod platform {
             unsafe { SetWindowPos(window.strip, HWND_TOPMOST, x, y, width, height, flags) };
             self.menu_placed = Some(placement);
             style_tooltip(window, &bar.info);
-            update_tooltip(window, &shown.tooltip);
+            update_tooltip(window, &content.tooltip);
         }
 
         fn close_menu_bar(&mut self) {
@@ -2203,6 +2260,7 @@ mod platform {
             } else {
                 self.composed = None;
                 self.painted = false;
+                self.menu_painted = None;
             }
             self.bitmap = bitmap;
             true
@@ -2374,7 +2432,7 @@ mod platform {
             }
             style_tooltip(window, &taskbar.info);
             if !self.painted {
-                let result = paint(window.strip, bitmap);
+                let result = paint(window.strip, bitmap, None);
                 self.painted = result.is_ok();
                 if let Err(error) = result {
                     if !self.paint_failed {
@@ -2649,7 +2707,7 @@ mod platform {
     }
 
     /// Blit the premultiplied frame into the layered window.
-    fn paint(hwnd: HWND, bitmap: &Bitmap) -> std::io::Result<()> {
+    fn paint(hwnd: HWND, bitmap: &Bitmap, menu: Option<(MenuSlice, POINT)>) -> std::io::Result<()> {
         unsafe {
             let screen = GetDC(std::ptr::null_mut());
             let memory = CreateCompatibleDC(screen);
@@ -2680,11 +2738,25 @@ mod platform {
                     bitmap.bgra.len(),
                 );
                 let previous = SelectObject(memory, dib);
+                let (view, destination) = menu.as_ref().map_or(
+                    (
+                        MenuSlice {
+                            top: 0,
+                            width: bitmap.width,
+                            height: bitmap.height,
+                        },
+                        std::ptr::null(),
+                    ),
+                    |(slice, position)| (*slice, std::ptr::from_ref(position)),
+                );
                 let size = SIZE {
-                    cx: bitmap.width as i32,
-                    cy: bitmap.height as i32,
+                    cx: view.width as i32,
+                    cy: view.height as i32,
                 };
-                let source = POINT { x: 0, y: 0 };
+                let source = POINT {
+                    x: 0,
+                    y: view.top as i32,
+                };
                 let blend = BLENDFUNCTION {
                     BlendOp: AC_SRC_OVER as u8,
                     BlendFlags: 0,
@@ -2694,7 +2766,7 @@ mod platform {
                 let uploaded = UpdateLayeredWindow(
                     hwnd,
                     screen,
-                    std::ptr::null(),
+                    destination,
                     &size,
                     memory,
                     &source,
@@ -2959,6 +3031,7 @@ mod platform {
                 width: 440,
                 height: 20,
                 bgra: vec![255; 440 * 20 * 4],
+                menu_rows: Vec::new(),
                 text: String::new(),
                 tooltip: String::new(),
             }
@@ -3013,6 +3086,52 @@ mod platform {
                 menu_painted: None,
             };
             (app, state)
+        }
+
+        #[test]
+        #[ignore = "Requires a Windows desktop for the layered window"]
+        fn resizing_the_menu_bar_keeps_one_visible_window_without_new_frames() {
+            assert!(register_classes());
+            let (_app, mut state) = strip_state();
+            let mut content = slot_content();
+            content.menu_rows = vec![vec![220, 440], vec![190, 380]];
+            state.replace_bitmap(Some(content));
+            let mut bar = MenuBar {
+                rect: RECT {
+                    left: 0,
+                    top: -16000,
+                    right: 1920,
+                    bottom: -15990,
+                },
+                span: None,
+                info: taskbar().info,
+            };
+            let mut handle = None;
+            for (space, width) in [
+                (450, 440),
+                (390, 380),
+                (300, 220),
+                (200, 190),
+                (0, 0),
+                (440, 440),
+            ]
+            .into_iter()
+            .cycle()
+            .take(120)
+            {
+                bar.span = (space > 0).then_some((1600 - space, 1600));
+                state.show_menu_bar(&bar);
+                let window = state.menu.as_ref().unwrap().strip;
+                assert_eq!(*handle.get_or_insert(window), window);
+                assert_eq!(unsafe { IsWindowVisible(window) } != 0, width > 0);
+                if width > 0 {
+                    let mut rect: RECT = unsafe { std::mem::zeroed() };
+                    assert_ne!(unsafe { GetWindowRect(window, &mut rect) }, 0);
+                    assert_eq!((rect.left, rect.right), (1600 - width, 1600));
+                    assert_eq!((rect.top, rect.bottom), (-16000, -15990));
+                }
+            }
+            state.close_menu_bar();
         }
 
         #[test]
@@ -3822,6 +3941,7 @@ mod tests {
             png: TWO_PIXELS.to_vec(),
             width: 2,
             height: 1,
+            menu_rows: Vec::new(),
             text: "Claude 12%".into(),
             tooltip: "Usage".into(),
             native: None,
@@ -3856,6 +3976,64 @@ mod tests {
         }))
         .unwrap();
         assert!(frame.native.is_none());
+        assert!(frame.menu_rows.is_empty());
+    }
+
+    #[test]
+    fn menu_bar_rows_are_bounded_by_the_png_and_end_at_complete_groups() {
+        let mut source = frame();
+        source.menu_rows = vec![vec![1, 2]];
+        assert_eq!(decode_frame(&source).unwrap().menu_rows, source.menu_rows);
+        for invalid in [
+            vec![vec![]],
+            vec![vec![0]],
+            vec![vec![3]],
+            vec![vec![2, 1]],
+            vec![vec![1, 1]],
+            vec![vec![1], vec![2]],
+            vec![vec![1]; MAX_MENU_ROWS + 1],
+        ] {
+            source.menu_rows = invalid;
+            assert!(decode_frame(&source).is_err());
+        }
+    }
+
+    #[test]
+    fn island_animations_switch_rows_without_waiting_for_another_frame() {
+        let mut content = bitmap(555, 120, [255; 4]);
+        content.menu_rows = vec![
+            vec![100, 195, 280, 365, 441, 555],
+            vec![96, 185, 267, 351, 423, 530],
+            vec![92, 177, 255, 328, 400, 502],
+            vec![92, 177, 255, 328, 400, 467],
+        ];
+        for (space, top, width) in [
+            (560, 0, 555),
+            (554, 30, 530),
+            (502, 60, 502),
+            (485, 90, 467),
+            (480, 90, 467),
+            (467, 90, 467),
+            (466, 0, 441),
+            (400, 60, 400),
+            (92, 60, 92),
+            (560, 0, 555),
+        ] {
+            assert_eq!(
+                content.menu_slice(space),
+                Some(MenuSlice {
+                    top,
+                    width,
+                    height: 30
+                })
+            );
+        }
+        assert_eq!(content.menu_slice(91), None);
+        assert_eq!(content.menu_slice(0), None);
+        assert_eq!(content.menu_slice(485).unwrap().width, 467);
+        let legacy = bitmap(555, 30, [255; 4]);
+        assert_eq!(legacy.menu_slice(554), None);
+        assert_eq!(legacy.menu_slice(555), content.menu_slice(555));
     }
 
     #[test]
@@ -3932,6 +4110,7 @@ mod tests {
             width,
             height,
             bgra: pixel.repeat((width * height) as usize),
+            menu_rows: Vec::new(),
             text: "Claude 12%".into(),
             tooltip: "Usage".into(),
         }

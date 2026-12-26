@@ -1,4 +1,58 @@
-import { STRIP_METRICS, stripMarkColor } from "./render";
+import { STRIP_METRICS, renderTextStrip, stripMarkColor } from "./render";
+
+describe("menu bar strip frames", () => {
+  const group = (prefix: string) => ({
+    brand: "test-brand", providerId: "test", displayName: "Test",
+    metrics: ["week", "5h"].map((period) => ({
+      period: prefix + period, value: "50%", id: period, label: period, fraction: 0.5, bounded: true,
+    })),
+  });
+  const content = { groups: [group(""), group("Gemini ")], bars: [] };
+  const drawImage = vi.fn();
+  const encode = vi.fn((done: BlobCallback) => done({ arrayBuffer: async () => new ArrayBuffer(1) } as Blob));
+
+  beforeEach(() => {
+    drawImage.mockClear();
+    encode.mockClear();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      measureText: (text: string) => ({ width: text.length * 5, alphabeticBaseline: 0 }),
+      drawImage, beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(), fillText: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(encode);
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("encodes one PNG with every complete prefix at each spacing, then shortened names", async () => {
+    const frame = await renderTextStrip(content, 30, 1, "#ffffff", "taskbar", true);
+    expect(frame).toMatchObject({
+      width: 183, height: 120,
+      menuRows: [[73, 183], [70, 176], [65, 166], [65, 131]],
+    });
+    expect(drawImage.mock.calls.map(([, x, y]) => [x, y])).toEqual([[0, 0], [0, 30], [0, 60], [0, 90]]);
+    expect(encode).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the ordinary taskbar frame without extra rows", async () => {
+    const frame = await renderTextStrip(content, 30, 1, "#ffffff", "taskbar");
+    expect(frame).toMatchObject({ width: 183, height: 30 });
+    expect(frame).not.toHaveProperty("menuRows");
+    expect(encode).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds wide and high DPI frames without splitting the last account", async () => {
+    const tall = await renderTextStrip(content, 150, 1, "#000000", "taskbar", true);
+    expect(tall?.menuRows).toEqual([[73, 183], [65, 166], [65, 131]]);
+    const frame = await renderTextStrip({ groups: Array(100).fill(group("")), bars: [] }, 150, 1.25, "#000000", "taskbar", true);
+    expect(frame?.height).toBe(450);
+    expect(frame?.width).toBeLessThanOrEqual(4096);
+    expect(frame?.menuRows).toHaveLength(3);
+    for (const widths of frame!.menuRows!) {
+      expect(widths.length).toBeGreaterThan(1);
+      expect(widths.length).toBeLessThan(100);
+      expect(widths.every((value, index) => Number.isInteger(value) && value > (widths[index - 1] ?? 0) && value <= frame!.width)).toBe(true);
+    }
+  });
+});
 
 describe("strip mark colors", () => {
   it("tints each mark in its brand color for the taskbar's theme", () => {

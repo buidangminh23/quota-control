@@ -5,7 +5,6 @@ import { fixtureCatalog, fixtureEngineState } from "@/lib/fixtures";
 import { reconcileLayout } from "@/model/layout";
 import { useApp } from "@/state/store";
 import { renderBarsGlyph, renderTextStrip } from "./render";
-import { STRIP_FITS } from "./layout";
 import { useTaskbarStrip } from "./useTaskbarStrip";
 
 vi.mock("./render", () => ({
@@ -22,7 +21,7 @@ vi.mock("./support", () => ({
   pushStripFrame: (frame: unknown) => frames(frame),
 }));
 
-let space: { menuBar?: number } = {};
+let space: { menuBar?: number; scale?: number; theme?: string } = {};
 const frames = vi.fn<(frame: unknown) => Promise<void>>();
 const fresh = useApp.getState();
 
@@ -81,6 +80,24 @@ it("cancels recovery when the hook unmounts", async () => {
   expect(frames).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the same frame across island animations and clears it only on explicit disable", async () => {
+  space = { menuBar: 560 };
+  const hook = renderHook(useTaskbarStrip);
+  await act(async () => {});
+  for (const menuBar of [485, 0, 481, 560]) {
+    space = { menuBar };
+    hook.rerender();
+    await act(async () => {});
+  }
+  expect(frames).toHaveBeenCalledTimes(1);
+  expect(frames).not.toHaveBeenCalledWith(null);
+  await act(async () => {
+    useApp.setState({ settings: { ...useApp.getState().settings, showTaskbarStrip: false } });
+  });
+  expect(frames).toHaveBeenCalledTimes(2);
+  expect(frames).toHaveBeenLastCalledWith(null);
+});
+
 it("rerenders a bars glyph after a display scale change with identical readings", async () => {
   vi.stubGlobal("devicePixelRatio", 2);
   useApp.setState({ settings: { ...useApp.getState().settings, iconStyle: "bars" } });
@@ -92,35 +109,33 @@ it("rerenders a bars glyph after a display scale change with identical readings"
   expect(vi.mocked(renderBarsGlyph).mock.lastCall?.[1]).toBe(3);
 });
 
-/** Renders with 100 px per account at full spacing and returns the accounts and fit of the pushed frame. */
-async function fitInto(menuBar: number) {
-  space = { menuBar };
-  vi.mocked(renderTextStrip).mockImplementation(async (content, _height, _scale, _color, _style, fit) => ({
-    png: new Uint8Array([1]), width: content.groups.length * (60 + 40 * (fit?.spacing ?? 1) - (fit?.shortNames ? 10 : 0)), height: 30,
-  }));
-  renderHook(useTaskbarStrip);
+it("sends the complete menu bar layout even at zero width and replaces it for a normal taskbar", async () => {
+  space = { menuBar: 0 };
+  const menuRows = [[100, 200], [85, 170]];
+  vi.mocked(renderTextStrip).mockResolvedValueOnce({ png: new Uint8Array([1]), width: 200, height: 84, menuRows });
+  const hook = renderHook(useTaskbarStrip);
   await act(async () => {});
-  const calls = vi.mocked(renderTextStrip).mock.calls;
-  const last = calls[calls.length - 1]!;
-  return { all: calls[0]![0].groups.length, shown: last[0].groups.length, fit: last[5] };
-}
-
-it("tightens the strip before leaving an account off it", async () => {
-  vi.mocked(renderTextStrip).mockClear();
-  const wide = await fitInto(100_000);
-  expect(wide.all).toBeGreaterThan(1);
-  expect(wide.fit).toEqual(STRIP_FITS[0]);
-  cleanup();
-  vi.mocked(renderTextStrip).mockClear();
-  const short = await fitInto(wide.all * 100 - 1);
-  expect(short).toEqual({ all: wide.all, shown: wide.all, fit: STRIP_FITS[1] });
+  expect(vi.mocked(renderTextStrip).mock.lastCall?.[5]).toBe(true);
+  expect(frames).toHaveBeenCalledWith(expect.objectContaining({ menuRows, height: 84 }));
+  space = {};
+  hook.rerender();
+  await act(async () => {});
+  expect(vi.mocked(renderTextStrip).mock.lastCall?.[5]).toBe(false);
+  expect(frames).toHaveBeenCalledTimes(2);
+  expect(frames.mock.lastCall?.[0]).not.toHaveProperty("menuRows");
 });
 
-it("leaves the last account off only when the tightest strip does not fit", async () => {
-  vi.mocked(renderTextStrip).mockClear();
-  const probe = await fitInto(100_000);
-  cleanup();
-  vi.mocked(renderTextStrip).mockClear();
-  const short = await fitInto(probe.all * 70 - 1);
-  expect(short.shown).toBe(probe.all - 1);
+it("refreshes the menu bar image when the scale or theme changes", async () => {
+  space = { menuBar: 560 };
+  const hook = renderHook(useTaskbarStrip);
+  await act(async () => {});
+  space = { menuBar: 485, scale: 1.25 };
+  hook.rerender();
+  await act(async () => {});
+  expect(vi.mocked(renderTextStrip).mock.lastCall?.[2]).toBe(1.25);
+  space = { ...space, theme: "light" };
+  hook.rerender();
+  await act(async () => {});
+  expect(vi.mocked(renderTextStrip).mock.lastCall?.[3]).toBe("#000000");
+  expect(frames).toHaveBeenCalledTimes(3);
 });

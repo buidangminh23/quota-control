@@ -451,6 +451,7 @@ export interface StripFrame {
   png: Uint8Array;
   width: number;
   height: number;
+  menuRows?: number[][];
   text: string;
   tooltip: string;
   /** The same strip as a description, which macOS draws itself in place of the picture. */

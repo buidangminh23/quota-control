@@ -16,13 +16,12 @@ import { useDisplay, useIsEnabled, useSystemDark } from "@/state/hooks";
 import { useApp } from "@/state/store";
 import { MENU_BAR_GLYPH_SIDE, GLYPH_SIDE, renderBarsGlyph, renderTextStrip, stripText, type StripStyle } from "./render";
 import { nativeStrip, type NativeStrip } from "./native";
-import { STRIP_FITS } from "./layout";
 import { pushStripFrame, useTaskbarInfo, watchTaskbarInfo } from "./support";
 
 type Output =
   | { kind: "off"; tooltip: string }
   | { kind: "bars"; pixelRatio: number; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; tooltip: string }
-  | { kind: "text"; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; height: number; scale: number; maxWidth?: number; tooltip: string };
+  | { kind: "text"; content: StripContent; color: "#000000" | "#ffffff"; style: StripStyle; height: number; scale: number; menuBar: boolean; tooltip: string };
 
 function outputKey(output: Output): string {
   if (output.kind === "off") return `off|${output.tooltip}`;
@@ -30,7 +29,7 @@ function outputKey(output: Output): string {
     .map((group) => `${group.brand}:${group.metrics.map((metric) => `${metric.period ?? ""} ${metric.value}/${metric.fraction.toFixed(3)}`).join(",")}`)
     .join(";");
   if (output.kind === "bars") return `bars|${output.pixelRatio}|${output.color}|${output.style}|${values}|${output.tooltip}`;
-  return `text|${output.color}|${output.style}|${output.height}|${output.scale}|${output.maxWidth ?? ""}|${values}|${output.tooltip}`;
+  return `text|${output.color}|${output.style}|${output.height}|${output.scale}|${output.menuBar}|${values}|${output.tooltip}`;
 }
 
 async function apply(output: Output, appName: string, describeNatively: boolean): Promise<void> {
@@ -45,25 +44,12 @@ async function apply(output: Output, appName: string, describeNatively: boolean)
     await Promise.all([api.setTrayIcon(output.content.bars.length > 0 ? png : null, output.tooltip), pushStripFrame(null)]);
     return;
   }
-  const frame = await renderFitted(output);
+  const frame = await renderTextStrip(output.content, output.height, output.scale, output.color, output.style, output.menuBar);
   const native = frame && describeNatively && output.style === "menuBar" ? await describe(output.content, output.height, output.scale) : null;
   await Promise.all([
     api.setTrayIcon(null, appName),
     pushStripFrame(frame ? { ...frame, text: stripText(output.content), tooltip: output.tooltip, ...(native ? { native } : {}) } : null),
   ]);
-}
-
-/** The text strip, set tighter while it is wider than the space it floats in, and only then without its last groups. */
-async function renderFitted(output: Extract<Output, { kind: "text" }>): Promise<Awaited<ReturnType<typeof renderTextStrip>>> {
-  let groups = output.content.groups;
-  for (;;) {
-    for (const fit of STRIP_FITS) {
-      const frame = await renderTextStrip({ ...output.content, groups }, output.height, output.scale, output.color, output.style, fit);
-      if (output.maxWidth === undefined || !frame || frame.width <= output.maxWidth) return frame;
-    }
-    if (groups.length <= 1) return null;
-    groups = groups.slice(0, -1);
-  }
 }
 
 /** The strip as a description for macOS to draw, with the color logos of the brands that have one. */
@@ -144,7 +130,7 @@ export function useTaskbarStrip(): void {
     const tooltip = empty ? messages.strip.tooltipEmpty : `${appName}\n${stripSummary(content)}`;
     let output: Output;
     if (!showStrip || empty) output = { kind: "off", tooltip: empty ? messages.strip.tooltipEmpty : appName };
-    else if (taskbar?.supported && iconStyle === "text") output = { kind: "text", content, color, style, height: taskbar.height, scale: taskbar.scale, maxWidth: taskbar.menuBar, tooltip };
+    else if (taskbar?.supported && iconStyle === "text") output = { kind: "text", content, color, style, height: taskbar.height, scale: taskbar.scale, menuBar: taskbar.menuBar !== undefined, tooltip };
     else output = { kind: "bars", pixelRatio, content, color, style, tooltip };
     const key = outputKey(output);
     if (key === lastKey.current) return;
