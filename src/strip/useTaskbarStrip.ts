@@ -16,6 +16,7 @@ import { useDisplay, useIsEnabled, useSystemDark } from "@/state/hooks";
 import { useApp } from "@/state/store";
 import { MENU_BAR_GLYPH_SIDE, GLYPH_SIDE, renderBarsGlyph, renderTextStrip, stripText, type StripStyle } from "./render";
 import { nativeStrip, type NativeStrip } from "./native";
+import { STRIP_FITS } from "./layout";
 import { pushStripFrame, useTaskbarInfo, watchTaskbarInfo } from "./support";
 
 type Output =
@@ -52,12 +53,14 @@ async function apply(output: Output, appName: string, describeNatively: boolean)
   ]);
 }
 
-/** The text strip, leaving out its last groups while it is wider than the space it floats in. */
+/** The text strip, set tighter while it is wider than the space it floats in, and only then without its last groups. */
 async function renderFitted(output: Extract<Output, { kind: "text" }>): Promise<Awaited<ReturnType<typeof renderTextStrip>>> {
   let groups = output.content.groups;
   for (;;) {
-    const frame = await renderTextStrip({ ...output.content, groups }, output.height, output.scale, output.color, output.style);
-    if (output.maxWidth === undefined || !frame || frame.width <= output.maxWidth) return frame;
+    for (const fit of STRIP_FITS) {
+      const frame = await renderTextStrip({ ...output.content, groups }, output.height, output.scale, output.color, output.style, fit);
+      if (output.maxWidth === undefined || !frame || frame.width <= output.maxWidth) return frame;
+    }
     if (groups.length <= 1) return null;
     groups = groups.slice(0, -1);
   }

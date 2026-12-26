@@ -1,4 +1,4 @@
-import { groupTextWidth, stackBaselines, type RowFontMetrics } from "./layout";
+import { groupTextWidth, shortWindowNames, stackBaselines, type RowFontMetrics } from "./layout";
 
 const SF_9PT_AT_2X: RowFontMetrics = { capAscent: 13, ascent: 13.3, descent: 4.06 };
 
@@ -59,5 +59,15 @@ describe("strip reading columns", () => {
 
   it("sizes a group without window names by its values alone", () => {
     expect(groupTextWidth([{ labelWidth: null, valueWidth: 12 }], 7, 18)).toBe(18);
+  });
+});
+
+describe("short window names", () => {
+  it("drops only the words both rows share", () => {
+    expect(shortWindowNames(["Gemini week", "Gemini 5h"])).toEqual(["week", "5h"]);
+    expect(shortWindowNames(["Gemini week", "Claude/GPT week"])).toEqual(["Gemini week", "Claude/GPT week"]);
+    expect(shortWindowNames(["week", "Fable"])).toEqual(["week", "Fable"]);
+    expect(shortWindowNames(["Gemini week", null])).toEqual(["Gemini week", null]);
+    expect(shortWindowNames([])).toEqual([]);
   });
 });

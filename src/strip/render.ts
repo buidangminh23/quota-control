@@ -13,7 +13,7 @@ import { colorArtUrl, PROVIDER_COLOR_ART } from "@/assets/providerColorArt";
 import { PROVIDER_MARKS } from "@/assets/providerMarks";
 import { barFill, type StripContent, type StripMetric } from "@/model/menuBar";
 import { knownBrandColor } from "@/model/totalSpend";
-import { groupTextWidth, stackBaselines, type RowFontMetrics } from "./layout";
+import { FULL_FIT, groupTextWidth, shortWindowNames, stackBaselines, type RowFontMetrics, type StripFit } from "./layout";
 
 export type StripStyle = "taskbar" | "menuBar" | "panel";
 
@@ -222,9 +222,14 @@ export async function renderTextStrip(
   scale: number,
   color: "#000000" | "#ffffff",
   style: StripStyle = "taskbar",
+  fit: StripFit = FULL_FIT,
 ): Promise<{ png: Uint8Array; width: number; height: number } | null> {
   if (content.groups.length === 0) return null;
   const metrics = STRIP_METRICS[style];
+  const space = (points: number) => (fit.spacing === 1 ? points * scale : Math.round(points * scale * fit.spacing));
+  const sidePadding = space(metrics.sidePadding);
+  const markWidth = metrics.markSide * scale + space(metrics.markGap);
+  const groupGap = space(metrics.groupGap);
   const [, measure] = canvas(1, 1);
   const font = (size: number, weight: number) => `${weight} ${size * scale}px ${metrics.font}`;
   const labelFont = metrics.labelSize === null ? null : font(metrics.labelSize, metrics.labelWeight ?? 500);
@@ -234,7 +239,10 @@ export async function renderTextStrip(
     return measure.measureText(text).width;
   };
   const groups: MeasuredGroup[] = content.groups.map((group) => {
-    const rows = group.metrics.slice(0, 2).map((metric) => ({ label: labelFont ? metric.period : null, value: metric.value }));
+    const shown = group.metrics.slice(0, 2);
+    const names = shown.map((metric) => (labelFont ? metric.period : null));
+    const labels = fit.shortNames ? shortWindowNames(names) : names;
+    const rows = shown.map((metric, index) => ({ label: labels[index] ?? null, value: metric.value }));
     const text = metrics.baselines
       ? groupTextWidth(
           rows.map((row) => ({
@@ -251,10 +259,10 @@ export async function renderTextStrip(
             return textWidth(row.label, labelFont) + metrics.labelGap * scale + value;
           }),
         );
-    return { brand: group.brand, rows, width: (metrics.markSide + metrics.markGap) * scale + Math.ceil(text) };
+    return { brand: group.brand, rows, width: markWidth + Math.ceil(text) };
   });
   const width = Math.ceil(
-    metrics.sidePadding * 2 * scale + groups.reduce((sum, group) => sum + group.width, 0) + metrics.groupGap * scale * (groups.length - 1),
+    sidePadding * 2 + groups.reduce((sum, group) => sum + group.width, 0) + groupGap * (groups.length - 1),
   );
   const art = new Map(await Promise.all(groups.map(async (group) => [group.brand, await colorArtImage(group.brand)] as const)));
   const [element, context] = canvas(width, height);
@@ -267,14 +275,14 @@ export async function renderTextStrip(
           edge: baselines.edge * scale,
         })
     : null;
-  let x = metrics.sidePadding * scale;
+  let x = sidePadding;
   for (const group of groups) {
     drawMark(context, group.brand, x, middle - (metrics.markSide * scale) / 2, metrics.markSide * scale, stripMarkColor(group.brand, color, style), art.get(group.brand) ?? null);
-    const left = x + (metrics.markSide + metrics.markGap) * scale;
+    const left = x + markWidth;
     const right = x + group.width;
     if (placement) drawBaselineRows(context, group.rows, placement(group.rows.length), left, right, valueFont(group.rows.length), labelFont, color, metrics.labelAlpha ?? 0.8);
     else drawMiddleRows(context, group.rows, middle, (metrics.stackedLineHeight * scale) / 2, scale, left, right, valueFont(group.rows.length), labelFont, color);
-    x = right + metrics.groupGap * scale;
+    x = right + groupGap;
   }
   return { png: await toPng(element), width, height };
 }

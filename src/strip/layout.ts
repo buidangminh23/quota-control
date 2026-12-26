@@ -64,3 +64,29 @@ export function groupTextWidth(rows: readonly ColumnRow[], labelGap: number, min
   const nameColumn = named.length > 0 ? Math.max(...named.map((row) => row.labelWidth ?? 0)) + labelGap : 0;
   return Math.max(nameColumn + valueColumn, ...unnamed.map((row) => row.valueWidth));
 }
+
+/** How tightly the strip is set when the space it floats in is short; text and logos keep their size. */
+export interface StripFit {
+  /** Share of the design's gaps that is kept. */
+  spacing: number;
+  /** Leave out the name both rows of a group share, `Gemini week` over `Gemini 5h` becoming `week` over `5h`. */
+  shortNames: boolean;
+}
+
+export const FULL_FIT: StripFit = { spacing: 1, shortNames: false };
+
+/** The fits to try in order before any account is left off the strip. */
+export const STRIP_FITS: readonly StripFit[] = [
+  FULL_FIT,
+  { spacing: 0.75, shortNames: false },
+  { spacing: 0.5, shortNames: false },
+  { spacing: 0.5, shortNames: true },
+];
+
+/** `names` without the leading words every row shares; unchanged when a row has no such words. */
+export function shortWindowNames(names: readonly (string | null)[]): (string | null)[] {
+  const split = names.map((name) => /^(.+) (\S+)$/.exec(name ?? ""));
+  const scope = split[0]?.[1];
+  if (scope === undefined || split.some((parts) => parts?.[1] !== scope)) return [...names];
+  return split.map((parts) => parts?.[2] ?? null);
+}

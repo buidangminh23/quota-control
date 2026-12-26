@@ -11,6 +11,7 @@
 
 - The strip sits inside the tray, in place of the app's icon, not as a separate island past the clock.
 - Each account: brand mark in color, two stacked values, a small dim window name on the same baseline. The tray slot widens and shrinks with the number of accounts.
+- In the WacOS menu bar the free space is limited. When the strip is too wide, narrow the gaps first, then drop the words both rows of an account share (`Gemini week` / `Gemini 5h`). Leave an account off only when that still does not fit. Text and logo sizes never change.
 - Do not switch to another style (separate island, shrink to fit, white icons, no window name) unless asked.
 - No build or restart may lose the user's chosen strip content, tab or layout.
 
