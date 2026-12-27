@@ -26,6 +26,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - run: pnpm lint:boundaries
       - run: pnpm test
       - run: node --test npm/lib.test.mjs
       - run: bash -n scripts/install-macos.sh

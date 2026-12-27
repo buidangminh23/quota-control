@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "lint:boundaries": "npx --yes -p typescript@7.1.2 -p dependency-cruiser@18.9.1 depcruise src --config .dependency-cruiser.cjs --ignore-known .dependency-cruiser-known-violations.json",
     "tauri": "tauri"
   },
   "dependencies": {
