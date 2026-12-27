@@ -18,7 +18,11 @@ module.exports = {
       from: { path: '^src/components/([^/]+)/' },
       to: {
         path: '^src/components/[^/]+/',
-        pathNot: ['^src/components/$1/', '^src/components/[^/]+/index\\.tsx?$'],
+        pathNot: [
+          '^src/components/$1/',
+          '^src/components/ui/',
+          '^src/components/[^/]+/index\\.tsx?$',
+        ],
       },
     },
   ],
