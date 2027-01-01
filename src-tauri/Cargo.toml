@@ -31,7 +31,7 @@ chrono-tz = "0.10"
 futures.workspace = true
 iana-time-zone = "0.1"
 parking_lot.workspace = true
-quick-xml = "0.42"
+quick-xml = "0.43"
 regex.workspace = true
 roxmltree = "0.21"
 semver = "1"
@@ -64,12 +64,12 @@ tauri-plugin-updater = { version = "2.12", default-features = false, features = 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"
 webview2-windows-core = { package = "windows-core", version = "0.61" }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_UI_Accessibility",
 ] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
